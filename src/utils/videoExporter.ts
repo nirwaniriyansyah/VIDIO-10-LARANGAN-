@@ -1,0 +1,249 @@
+import type { SceneAudioClip, SceneItem } from '../types/studio';
+import { CANVAS_HEIGHT, CANVAS_WIDTH, type LoadedMedia, renderVideoFrame } from './canvasRenderer';
+import type { GP3DSceneEngine } from './scene3dEngine';
+
+export interface ExportProgress {
+  percent: number;
+  currentSceneIndex: number;
+  totalScenes: number;
+  label: string;
+}
+
+function base64ToArrayBuffer(base64: string): ArrayBuffer {
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+function pickSupportedMimeType(): string {
+  const candidates = [
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm;codecs=vp9',
+    'video/webm',
+  ];
+  for (const type of candidates) {
+    if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(type)) {
+      return type;
+    }
+  }
+  return '';
+}
+
+export async function exportVideoWebm({
+  scenes,
+  audioClips,
+  media,
+  showSubtitles,
+  engine3d = null,
+  use3DVisuals = true,
+  onProgress,
+  signal,
+}: {
+  scenes: SceneItem[];
+  audioClips: Record<string, SceneAudioClip>;
+  media: LoadedMedia;
+  showSubtitles: boolean;
+  engine3d?: GP3DSceneEngine | null;
+  use3DVisuals?: boolean;
+  onProgress: (progress: ExportProgress) => void;
+  signal: AbortSignal;
+}): Promise<Blob> {
+  if (typeof MediaRecorder === 'undefined') {
+    throw new Error('Browser Anda belum mendukung perekaman video (MediaRecorder). Gunakan Chrome atau Edge terbaru.');
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = CANVAS_WIDTH;
+  canvas.height = CANVAS_HEIGHT;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Tidak dapat membuat konteks render video.');
+  }
+
+  // Decode available narration WAV audio clips into Web Audio buffers
+  const audioCtx = new AudioContext();
+  await audioCtx.resume();
+  const dest = audioCtx.createMediaStreamDestination();
+  const decodedBuffers: Record<string, AudioBuffer> = {};
+  const sceneDurations: number[] = [];
+
+  for (let i = 0; i < scenes.length; i++) {
+    if (signal.aborted) {
+      await audioCtx.close();
+      throw new Error('Ekspor video dibatalkan.');
+    }
+    const scene = scenes[i];
+    const clip = audioClips[scene.id];
+    if (clip?.audioBase64 || clip?.objectUrl) {
+      try {
+        const arrayBuffer = clip.audioBase64
+          ? base64ToArrayBuffer(clip.audioBase64)
+          : await fetch(clip.objectUrl).then((r) => {
+              if (!r.ok) throw new Error('Audio clip fetch failed');
+              return r.arrayBuffer();
+            });
+        const buffer = await audioCtx.decodeAudioData(arrayBuffer);
+        decodedBuffers[scene.id] = buffer;
+        sceneDurations.push(Math.max(2.5, buffer.duration + 0.6));
+      } catch {
+        sceneDurations.push(scene.defaultDurationSec);
+      }
+    } else {
+      sceneDurations.push(scene.defaultDurationSec);
+    }
+  }
+
+  const totalDurationSec = sceneDurations.reduce((acc, d) => acc + d, 0);
+
+  const canvasStream = canvas.captureStream(30);
+  const combinedTracks = [...canvasStream.getVideoTracks(), ...dest.stream.getAudioTracks()];
+  const combinedStream = new MediaStream(combinedTracks);
+
+  const mimeType = pickSupportedMimeType();
+  const recorder = new MediaRecorder(combinedStream, {
+    ...(mimeType ? { mimeType } : {}),
+    videoBitsPerSecond: 4_000_000,
+    audioBitsPerSecond: 128_000,
+  });
+
+  const chunks: BlobPart[] = [];
+  recorder.ondataavailable = (ev) => {
+    if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+  };
+
+  const stopPromise = new Promise<Blob>((resolve, reject) => {
+    recorder.onstop = () => {
+      const blob = new Blob(chunks, { type: mimeType || 'video/webm' });
+      resolve(blob);
+    };
+    recorder.onerror = () => reject(new Error('Gagal merekam video WebM.'));
+  });
+
+  // Schedule scene narration audio clips onto the AudioContext timeline
+  const startAudioTime = audioCtx.currentTime + 0.15;
+  const activeSources: AudioBufferSourceNode[] = [];
+  let cursorOffset = 0;
+
+  for (let i = 0; i < scenes.length; i++) {
+    const scene = scenes[i];
+    const buf = decodedBuffers[scene.id];
+    if (buf) {
+      const src = audioCtx.createBufferSource();
+      src.buffer = buf;
+      src.connect(dest);
+      src.start(startAudioTime + cursorOffset + 0.18);
+      activeSources.push(src);
+    }
+    cursorOffset += sceneDurations[i];
+  }
+
+  // Paint initial frame before starting recorder
+  const firstBg =
+    use3DVisuals && engine3d?.hasScene(scenes[0].id) ? engine3d.render(scenes[0].id, 0) : null;
+  renderVideoFrame({
+    ctx,
+    scene: scenes[0],
+    sceneIndex: 0,
+    totalScenes: scenes.length,
+    sceneTimeSec: 0,
+    sceneDurationSec: sceneDurations[0],
+    media,
+    isPlaying: true,
+    hasAudio: Boolean(decodedBuffers[scenes[0].id]),
+    showSubtitles,
+    audioLevel: 0.5,
+    backgroundCanvas: firstBg,
+  });
+
+  recorder.start(250);
+  const startWallMs = performance.now() + 150;
+
+  await new Promise<void>((resolve, reject) => {
+    let rafId = 0;
+
+    const cleanupAbort = () => {
+      cancelAnimationFrame(rafId);
+      for (const s of activeSources) {
+        try {
+          s.stop();
+        } catch {
+          // ignore
+        }
+      }
+      if (recorder.state !== 'inactive') recorder.stop();
+      reject(new Error('Ekspor video dibatalkan.'));
+    };
+
+    signal.addEventListener('abort', cleanupAbort, { once: true });
+
+    const tick = () => {
+      const elapsedSec = Math.max(0, (performance.now() - startWallMs) / 1000);
+      if (elapsedSec >= totalDurationSec) {
+        signal.removeEventListener('abort', cleanupAbort);
+        onProgress({
+          percent: 100,
+          currentSceneIndex: scenes.length - 1,
+          totalScenes: scenes.length,
+          label: 'Menyelesaikan berkas video...',
+        });
+        resolve();
+        return;
+      }
+
+      let acc = 0;
+      let idx = 0;
+      let localTime = 0;
+      for (let i = 0; i < scenes.length; i++) {
+        if (elapsedSec < acc + sceneDurations[i] || i === scenes.length - 1) {
+          idx = i;
+          localTime = Math.max(0, elapsedSec - acc);
+          break;
+        }
+        acc += sceneDurations[i];
+      }
+
+      const bg3d =
+        use3DVisuals && engine3d?.hasScene(scenes[idx].id)
+          ? engine3d.render(scenes[idx].id, localTime)
+          : null;
+
+      renderVideoFrame({
+        ctx,
+        scene: scenes[idx],
+        sceneIndex: idx,
+        totalScenes: scenes.length,
+        sceneTimeSec: localTime,
+        sceneDurationSec: sceneDurations[idx],
+        media,
+        isPlaying: true,
+        hasAudio: Boolean(decodedBuffers[scenes[idx].id]),
+        showSubtitles,
+        audioLevel: 0.55 + Math.sin(elapsedSec * 7) * 0.25,
+        backgroundCanvas: bg3d,
+      });
+
+      onProgress({
+        percent: Math.min(99, Math.round((elapsedSec / totalDurationSec) * 100)),
+        currentSceneIndex: idx,
+        totalScenes: scenes.length,
+        label: `Merekam ${scenes[idx].kind === 'rule' ? `Larangan ${scenes[idx].indexLabel}` : scenes[idx].title}`,
+      });
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+  });
+
+  if (recorder.state !== 'inactive') {
+    recorder.stop();
+  }
+  const blob = await stopPromise;
+  await audioCtx.close();
+  return blob;
+}

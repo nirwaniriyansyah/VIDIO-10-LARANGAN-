@@ -1,0 +1,86 @@
+{
+  "intro": {
+    "url": "/audio/intro.wav",
+    "mimeType": "audio/wav",
+    "durationSec": 18.49,
+    "voiceId": "Puck",
+    "narrationHash": "-277454168"
+  },
+  "rule-01": {
+    "url": "/audio/rule-01.wav",
+    "mimeType": "audio/wav",
+    "durationSec": 21.2,
+    "voiceId": "Puck",
+    "narrationHash": "875296761"
+  },
+  "rule-02": {
+    "url": "/audio/rule-02.wav",
+    "mimeType": "audio/wav",
+    "durationSec": 16.39,
+    "voiceId": "Puck",
+    "narrationHash": "-1526954814"
+  },
+  "rule-03": {
+    "url": "/audio/rule-03.wav",
+    "mimeType": "audio/wav",
+    "durationSec": 16.66,
+    "voiceId": "Puck",
+    "narrationHash": "446801079"
+  },
+  "rule-04": {
+    "url": "/audio/rule-04.wav",
+    "mimeType": "audio/wav",
+    "durationSec": 18.63,
+    "voiceId": "Puck",
+    "narrationHash": "-1261719177"
+  },
+  "rule-05": {
+    "url": "/audio/rule-05.wav",
+    "mimeType": "audio/wav",
+    "durationSec": 16.32,
+    "voiceId": "Puck",
+    "narrationHash": "-1537044189"
+  },
+  "rule-06": {
+    "url": "/audio/rule-06.wav",
+    "mimeType": "audio/wav",
+    "durationSec": 16.49,
+    "voiceId": "Puck",
+    "narrationHash": "436207137"
+  },
+  "rule-07": {
+    "url": "/audio/rule-07.wav",
+    "mimeType": "audio/wav",
+    "durationSec": 21.63,
+    "voiceId": "Puck",
+    "narrationHash": "-240603335"
+  },
+  "rule-08": {
+    "url": "/audio/rule-08.wav",
+    "mimeType": "audio/wav",
+    "durationSec": 18.96,
+    "voiceId": "Puck",
+    "narrationHash": "1766842788"
+  },
+  "rule-09": {
+    "url": "/audio/rule-09.wav",
+    "mimeType": "audio/wav",
+    "durationSec": 17.53,
+    "voiceId": "Puck",
+    "narrationHash": "-2016898774"
+  },
+  "rule-10": {
+    "url": "/audio/rule-10.wav",
+    "mimeType": "audio/wav",
+    "durationSec": 16.41,
+    "voiceId": "Puck",
+    "narrationHash": "-2042565561"
+  },
+  "closing": {
+    "url": "/audio/closing.wav",
+    "mimeType": "audio/wav",
+    "durationSec": 18.47,
+    "voiceId": "Puck",
+    "narrationHash": "-2035628233"
+  }
+}

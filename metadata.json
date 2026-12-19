@@ -1,0 +1,6 @@
+{
+  "name": "PT TTRI QM-GP Video Studio",
+  "description": "Studio pembuatan video sosialisasi AI 10 Larangan divisi QM-GP PT TTRI lengkap dengan karakter kartun ber-APD, teks animasi, narasi suara profesional, dan ekspor video.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
