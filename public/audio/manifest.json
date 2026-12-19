@@ -82,5 +82,82 @@
     "durationSec": 18.47,
     "voiceId": "Puck",
     "narrationHash": "-2035628233"
+  },
+  "sk-intro": {
+    "url": "/audio/sk-intro.wav",
+    "mimeType": "audio/wav",
+    "durationSec": 19.94,
+    "voiceId": "Puck",
+    "narrationHash": "-307361277"
+  },
+  "sk-01": {
+    "url": "/audio/sk-01.wav",
+    "mimeType": "audio/wav",
+    "durationSec": 15.85,
+    "voiceId": "Puck",
+    "narrationHash": "-1041669171"
+  },
+  "sk-02": {
+    "url": "/audio/sk-02.wav",
+    "mimeType": "audio/wav",
+    "durationSec": 16.57,
+    "voiceId": "Puck",
+    "narrationHash": "-384056030"
+  },
+  "sk-03": {
+    "url": "/audio/sk-03.wav",
+    "mimeType": "audio/wav",
+    "durationSec": 17.21,
+    "voiceId": "Puck",
+    "narrationHash": "2128902310"
+  },
+  "sk-04": {
+    "url": "/audio/sk-04.wav",
+    "mimeType": "audio/wav",
+    "durationSec": 18.28,
+    "voiceId": "Puck",
+    "narrationHash": "2056426550"
+  },
+  "sk-05": {
+    "url": "/audio/sk-05.wav",
+    "mimeType": "audio/wav",
+    "durationSec": 15.26,
+    "voiceId": "Puck",
+    "narrationHash": "-1885783600"
+  },
+  "sk-06": {
+    "url": "/audio/sk-06.wav",
+    "mimeType": "audio/wav",
+    "durationSec": 17.3,
+    "voiceId": "Puck",
+    "narrationHash": "-572200370"
+  },
+  "sk-07": {
+    "url": "/audio/sk-07.wav",
+    "mimeType": "audio/wav",
+    "durationSec": 17.18,
+    "voiceId": "Puck",
+    "narrationHash": "-198209246"
+  },
+  "sk-08": {
+    "url": "/audio/sk-08.wav",
+    "mimeType": "audio/wav",
+    "durationSec": 17.38,
+    "voiceId": "Puck",
+    "narrationHash": "1483896342"
+  },
+  "sk-09": {
+    "url": "/audio/sk-09.wav",
+    "mimeType": "audio/wav",
+    "durationSec": 17.13,
+    "voiceId": "Puck",
+    "narrationHash": "892494932"
+  },
+  "sk-closing": {
+    "url": "/audio/sk-closing.wav",
+    "mimeType": "audio/wav",
+    "durationSec": 19.75,
+    "voiceId": "Puck",
+    "narrationHash": "-2110120474"
   }
 }

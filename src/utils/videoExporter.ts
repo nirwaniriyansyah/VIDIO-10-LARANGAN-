@@ -1,12 +1,23 @@
-import type { SceneAudioClip, SceneItem } from '../types/studio';
+import type { ProgramId, SceneAudioClip, SceneItem } from '../types/studio';
 import { CANVAS_HEIGHT, CANVAS_WIDTH, type LoadedMedia, renderVideoFrame } from './canvasRenderer';
 import type { GP3DSceneEngine } from './scene3dEngine';
+
+export type ExportFormat = 'mp4' | 'webm';
 
 export interface ExportProgress {
   percent: number;
   currentSceneIndex: number;
   totalScenes: number;
   label: string;
+}
+
+export interface ExportResult {
+  blob: Blob;
+  mimeType: string;
+  extension: 'mp4' | 'webm';
+  filename: string;
+  sizeBytes: number;
+  warning?: string;
 }
 
 function base64ToArrayBuffer(base64: string): ArrayBuffer {
@@ -19,28 +30,76 @@ function base64ToArrayBuffer(base64: string): ArrayBuffer {
   return bytes.buffer;
 }
 
-function pickSupportedMimeType(): string {
-  const candidates = [
+function pickSupportedMimeType(preferredFormat: ExportFormat): string {
+  const mp4Candidates = [
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4;codecs=avc1,mp4a.40.2',
+    'video/mp4',
+  ];
+  const webmCandidates = [
     'video/webm;codecs=vp9,opus',
     'video/webm;codecs=vp8,opus',
     'video/webm;codecs=vp9',
+    'video/webm;codecs=vp8',
     'video/webm',
   ];
+  const candidates =
+    preferredFormat === 'mp4'
+      ? [...mp4Candidates, ...webmCandidates]
+      : [...webmCandidates, ...mp4Candidates];
+
   for (const type of candidates) {
-    if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(type)) {
-      return type;
+    try {
+      if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(type)) {
+        return type;
+      }
+    } catch {
+      // ignore invalid mime probe errors
     }
   }
   return '';
 }
 
-export async function exportVideoWebm({
+function createSafeMediaRecorder(
+  stream: MediaStream,
+  preferredMime: string,
+  hasAudioTracks: boolean
+): MediaRecorder {
+  const optionSets: MediaRecorderOptions[] = [];
+  if (preferredMime) {
+    optionSets.push({
+      mimeType: preferredMime,
+      videoBitsPerSecond: 4_000_000,
+      ...(hasAudioTracks ? { audioBitsPerSecond: 128_000 } : {}),
+    });
+    optionSets.push({ mimeType: preferredMime });
+  }
+  optionSets.push({ videoBitsPerSecond: 4_000_000 });
+  optionSets.push({});
+
+  let lastErr: unknown;
+  for (const opts of optionSets) {
+    try {
+      return new MediaRecorder(stream, opts);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr instanceof Error
+    ? lastErr
+    : new Error('Browser tidak mendukung perekaman video pada pengaturan ini.');
+}
+
+export async function exportVideo({
   scenes,
   audioClips,
   media,
   showSubtitles,
+  outputFormat = 'mp4',
+  baseFilename = 'PT_TTRI_10_Larangan_QM_GP',
   engine3d = null,
   use3DVisuals = true,
+  program = 'larangan',
   onProgress,
   signal,
 }: {
@@ -48,13 +107,21 @@ export async function exportVideoWebm({
   audioClips: Record<string, SceneAudioClip>;
   media: LoadedMedia;
   showSubtitles: boolean;
+  outputFormat?: ExportFormat;
+  baseFilename?: string;
   engine3d?: GP3DSceneEngine | null;
   use3DVisuals?: boolean;
+  program?: ProgramId;
   onProgress: (progress: ExportProgress) => void;
   signal: AbortSignal;
-}): Promise<Blob> {
+}): Promise<ExportResult> {
   if (typeof MediaRecorder === 'undefined') {
-    throw new Error('Browser Anda belum mendukung perekaman video (MediaRecorder). Gunakan Chrome atau Edge terbaru.');
+    throw new Error(
+      'Browser Anda belum mendukung perekaman video (MediaRecorder). Gunakan Chrome atau Edge terbaru.'
+    );
+  }
+  if (scenes.length === 0) {
+    throw new Error('Tidak ada adegan yang dipilih untuk diekspor.');
   }
 
   const canvas = document.createElement('canvas');
@@ -66,15 +133,36 @@ export async function exportVideoWebm({
   }
 
   // Decode available narration WAV audio clips into Web Audio buffers
-  const audioCtx = new AudioContext();
-  await audioCtx.resume();
+  const AudioCtxCtor =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtxCtor) {
+    throw new Error('Browser Anda tidak mendukung pemrosesan audio (AudioContext).');
+  }
+
+  const audioCtx = new AudioCtxCtor();
+  try {
+    if (audioCtx.state === 'suspended') {
+      await audioCtx.resume();
+    }
+  } catch {
+    // Continue gracefully even if audio context waits for gesture
+  }
+
   const dest = audioCtx.createMediaStreamDestination();
   const decodedBuffers: Record<string, AudioBuffer> = {};
   const sceneDurations: number[] = [];
 
+  onProgress({
+    percent: 1,
+    currentSceneIndex: 0,
+    totalScenes: scenes.length,
+    label: 'Menyiapkan audio narasi & frame video...',
+  });
+
   for (let i = 0; i < scenes.length; i++) {
     if (signal.aborted) {
-      await audioCtx.close();
+      await audioCtx.close().catch(() => {});
       throw new Error('Ekspor video dibatalkan.');
     }
     const scene = scenes[i];
@@ -89,7 +177,7 @@ export async function exportVideoWebm({
             });
         const buffer = await audioCtx.decodeAudioData(arrayBuffer);
         decodedBuffers[scene.id] = buffer;
-        sceneDurations.push(Math.max(2.5, buffer.duration + 0.6));
+        sceneDurations.push(Math.max(1.5, buffer.duration));
       } catch {
         sceneDurations.push(scene.defaultDurationSec);
       }
@@ -100,17 +188,34 @@ export async function exportVideoWebm({
 
   const totalDurationSec = sceneDurations.reduce((acc, d) => acc + d, 0);
 
-  const canvasStream = canvas.captureStream(30);
-  const combinedTracks = [...canvasStream.getVideoTracks(), ...dest.stream.getAudioTracks()];
-  const combinedStream = new MediaStream(combinedTracks);
+  let canvasStream: MediaStream;
+  try {
+    canvasStream = canvas.captureStream(30);
+  } catch {
+    await audioCtx.close().catch(() => {});
+    throw new Error('Browser memblokir perekaman canvas. Coba gunakan Chrome atau Edge terbaru.');
+  }
 
-  const mimeType = pickSupportedMimeType();
-  const recorder = new MediaRecorder(combinedStream, {
-    ...(mimeType ? { mimeType } : {}),
-    videoBitsPerSecond: 4_000_000,
-    audioBitsPerSecond: 128_000,
-  });
+  const videoTracks = canvasStream.getVideoTracks();
+  if (videoTracks.length === 0) {
+    await audioCtx.close().catch(() => {});
+    throw new Error('Track video tidak tersedia dari canvas.');
+  }
 
+  const hasDecodedAudio = Object.keys(decodedBuffers).length > 0;
+  const audioTracks = hasDecodedAudio ? dest.stream.getAudioTracks() : [];
+  const combinedStream = new MediaStream([...videoTracks, ...audioTracks]);
+
+  const preferredMime = pickSupportedMimeType(outputFormat);
+  let recorder: MediaRecorder;
+  try {
+    recorder = createSafeMediaRecorder(combinedStream, preferredMime, audioTracks.length > 0);
+  } catch (err) {
+    await audioCtx.close().catch(() => {});
+    throw err;
+  }
+
+  const actualMime = recorder.mimeType || preferredMime || 'video/webm';
   const chunks: BlobPart[] = [];
   recorder.ondataavailable = (ev) => {
     if (ev.data && ev.data.size > 0) chunks.push(ev.data);
@@ -118,10 +223,14 @@ export async function exportVideoWebm({
 
   const stopPromise = new Promise<Blob>((resolve, reject) => {
     recorder.onstop = () => {
-      const blob = new Blob(chunks, { type: mimeType || 'video/webm' });
+      const blob = new Blob(chunks, { type: actualMime });
+      if (blob.size < 1024) {
+        reject(new Error('Hasil rekaman video kosong. Pastikan tab tetap terbuka selama perekaman.'));
+        return;
+      }
       resolve(blob);
     };
-    recorder.onerror = () => reject(new Error('Gagal merekam video WebM.'));
+    recorder.onerror = () => reject(new Error('Terjadi gangguan saat merekam video.'));
   });
 
   // Schedule scene narration audio clips onto the AudioContext timeline
@@ -136,7 +245,7 @@ export async function exportVideoWebm({
       const src = audioCtx.createBufferSource();
       src.buffer = buf;
       src.connect(dest);
-      src.start(startAudioTime + cursorOffset + 0.18);
+      src.start(startAudioTime + cursorOffset);
       activeSources.push(src);
     }
     cursorOffset += sceneDurations[i];
@@ -158,6 +267,7 @@ export async function exportVideoWebm({
     showSubtitles,
     audioLevel: 0.5,
     backgroundCanvas: firstBg,
+    program,
   });
 
   recorder.start(250);
@@ -165,9 +275,18 @@ export async function exportVideoWebm({
 
   await new Promise<void>((resolve, reject) => {
     let rafId = 0;
+    let intervalId = 0;
+    let finished = false;
+    let lastDrawMs = 0;
+
+    const stopTimers = () => {
+      finished = true;
+      cancelAnimationFrame(rafId);
+      window.clearInterval(intervalId);
+    };
 
     const cleanupAbort = () => {
-      cancelAnimationFrame(rafId);
+      stopTimers();
       for (const s of activeSources) {
         try {
           s.stop();
@@ -175,21 +294,34 @@ export async function exportVideoWebm({
           // ignore
         }
       }
-      if (recorder.state !== 'inactive') recorder.stop();
+      if (recorder.state !== 'inactive') {
+        try {
+          recorder.stop();
+        } catch {
+          // ignore
+        }
+      }
       reject(new Error('Ekspor video dibatalkan.'));
     };
 
     signal.addEventListener('abort', cleanupAbort, { once: true });
 
-    const tick = () => {
-      const elapsedSec = Math.max(0, (performance.now() - startWallMs) / 1000);
+    const drawTick = (fromInterval = false) => {
+      if (finished) return;
+      const nowMs = performance.now();
+      // When rAF is actively firing, skip duplicate interval ticks
+      if (fromInterval && nowMs - lastDrawMs < 55) return;
+      lastDrawMs = nowMs;
+
+      const elapsedSec = Math.max(0, (nowMs - startWallMs) / 1000);
       if (elapsedSec >= totalDurationSec) {
+        stopTimers();
         signal.removeEventListener('abort', cleanupAbort);
         onProgress({
-          percent: 100,
+          percent: outputFormat === 'mp4' && !actualMime.includes('mp4') ? 90 : 99,
           currentSceneIndex: scenes.length - 1,
           totalScenes: scenes.length,
-          label: 'Menyelesaikan berkas video...',
+          label: 'Menyelesaikan perekaman video...',
         });
         resolve();
         return;
@@ -225,25 +357,114 @@ export async function exportVideoWebm({
         showSubtitles,
         audioLevel: 0.55 + Math.sin(elapsedSec * 7) * 0.25,
         backgroundCanvas: bg3d,
+        program,
       });
 
+      const recordMaxPct = outputFormat === 'mp4' && !actualMime.includes('mp4') ? 88 : 98;
       onProgress({
-        percent: Math.min(99, Math.round((elapsedSec / totalDurationSec) * 100)),
+        percent: Math.min(recordMaxPct, Math.max(1, Math.round((elapsedSec / totalDurationSec) * recordMaxPct))),
         currentSceneIndex: idx,
         totalScenes: scenes.length,
         label: `Merekam ${scenes[idx].kind === 'rule' ? `Larangan ${scenes[idx].indexLabel}` : scenes[idx].title}`,
       });
 
-      rafId = requestAnimationFrame(tick);
+      if (!fromInterval) {
+        rafId = requestAnimationFrame(() => drawTick(false));
+      }
     };
 
-    rafId = requestAnimationFrame(tick);
+    // Dual timer keeps export moving cleanly even when tab loses focus
+    rafId = requestAnimationFrame(() => drawTick(false));
+    intervalId = window.setInterval(() => drawTick(true), 66);
   });
 
   if (recorder.state !== 'inactive') {
+    try {
+      recorder.requestData();
+    } catch {
+      // ignore
+    }
     recorder.stop();
   }
-  const blob = await stopPromise;
-  await audioCtx.close();
-  return blob;
+
+  let finalBlob: Blob;
+  try {
+    finalBlob = await stopPromise;
+  } finally {
+    await audioCtx.close().catch(() => {});
+  }
+
+  const isAlreadyMp4 = actualMime.toLowerCase().includes('mp4');
+  if (outputFormat === 'mp4' && !isAlreadyMp4) {
+    onProgress({
+      percent: 92,
+      currentSceneIndex: scenes.length - 1,
+      totalScenes: scenes.length,
+      label: 'Mengonversi ke format MP4 (kompatibel WhatsApp & TV)...',
+    });
+
+    try {
+      const resp = await fetch('/api/export/mp4', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: finalBlob,
+        signal,
+      });
+      if (!resp.ok) {
+        const errData = await resp.json().catch(() => ({}));
+        throw new Error(errData?.error || 'Konversi MP4 gagal.');
+      }
+      const mp4Blob = await resp.blob();
+      if (mp4Blob.size > 1024) {
+        onProgress({
+          percent: 100,
+          currentSceneIndex: scenes.length - 1,
+          totalScenes: scenes.length,
+          label: 'Video MP4 siap diunduh!',
+        });
+        return {
+          blob: mp4Blob,
+          mimeType: 'video/mp4',
+          extension: 'mp4',
+          filename: `${baseFilename}.mp4`,
+          sizeBytes: mp4Blob.size,
+        };
+      }
+      throw new Error('Hasil konversi MP4 kosong.');
+    } catch (convErr) {
+      if (signal.aborted) throw new Error('Ekspor video dibatalkan.');
+      const fallbackMsg =
+        convErr instanceof Error ? convErr.message : 'Konversi MP4 tidak tersedia.';
+      onProgress({
+        percent: 100,
+        currentSceneIndex: scenes.length - 1,
+        totalScenes: scenes.length,
+        label: 'Video WebM siap diunduh!',
+      });
+      return {
+        blob: finalBlob,
+        mimeType: actualMime,
+        extension: 'webm',
+        filename: `${baseFilename}.webm`,
+        sizeBytes: finalBlob.size,
+        warning: `${fallbackMsg} File disimpan dalam format WebM.`,
+      };
+    }
+  }
+
+  const ext = isAlreadyMp4 ? 'mp4' : 'webm';
+  onProgress({
+    percent: 100,
+    currentSceneIndex: scenes.length - 1,
+    totalScenes: scenes.length,
+    label: `Video ${ext.toUpperCase()} siap diunduh!`,
+  });
+
+  return {
+    blob: finalBlob,
+    mimeType: isAlreadyMp4 ? 'video/mp4' : actualMime,
+    extension: ext,
+    filename: `${baseFilename}.${ext}`,
+    sizeBytes: finalBlob.size,
+  };
 }

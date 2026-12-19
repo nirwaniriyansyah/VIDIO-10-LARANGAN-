@@ -14,7 +14,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { AdaptScriptModal } from './components/AdaptScriptModal';
-import { ExportPanel } from './components/ExportPanel';
+import { ExportPanel, type ExportedVideoMeta } from './components/ExportPanel';
 import { SceneEditorPanel } from './components/SceneEditorPanel';
 import { SceneSidebar } from './components/SceneSidebar';
 import {
@@ -23,11 +23,13 @@ import {
   VOICE_OPTIONS,
   hashNarration,
 } from './data/defaultScenes';
+import { SHISA_KANKO_SCENES } from './data/shisaKankoScenes';
 import type {
   ActiveTab,
   AudioStatus,
   IconKey,
   PoseKey,
+  ProgramId,
   SceneAudioClip,
   SceneItem,
   Severity,
@@ -41,9 +43,10 @@ import {
   renderVideoFrame,
 } from './utils/canvasRenderer';
 import { GP3DSceneEngine } from './utils/scene3dEngine';
-import { type ExportProgress, exportVideoWebm } from './utils/videoExporter';
+import { type ExportFormat, type ExportProgress, exportVideo } from './utils/videoExporter';
 
 const STORAGE_KEY = 'pt_ttri_qmgp_studio_v4';
+const SHISA_STORAGE_KEY = 'pt_ttri_qmgp_shisa_v1';
 
 interface StoredState {
   scenes: SceneItem[];
@@ -57,8 +60,12 @@ function loadInitialState(): StoredState {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<StoredState>;
       if (Array.isArray(parsed.scenes) && parsed.scenes.length > 0) {
+        const merged = parsed.scenes.map((s) => {
+          const def = DEFAULT_SCENES.find((d) => d.id === s.id);
+          return def ? { ...s, defaultDurationSec: def.defaultDurationSec } : s;
+        });
         return {
-          scenes: parsed.scenes,
+          scenes: merged,
           selectedVoice: (parsed.selectedVoice as VoiceId) || 'Puck',
           showSubtitles: typeof parsed.showSubtitles === 'boolean' ? parsed.showSubtitles : true,
         };
@@ -72,6 +79,24 @@ function loadInitialState(): StoredState {
     selectedVoice: 'Puck',
     showSubtitles: true,
   };
+}
+
+function loadInitialShisaScenes(): SceneItem[] {
+  try {
+    const raw = localStorage.getItem(SHISA_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as SceneItem[];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map((s) => {
+          const def = SHISA_KANKO_SCENES.find((d) => d.id === s.id);
+          return def ? { ...s, defaultDurationSec: def.defaultDurationSec } : s;
+        });
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return SHISA_KANKO_SCENES;
 }
 
 function base64WavToObjectUrl(base64: string, mimeType: string): string {
@@ -93,8 +118,13 @@ function formatTimecode(sec: number): string {
 
 export default function App() {
   const initial = useMemo(() => loadInitialState(), []);
-  const [scenes, setScenes] = useState<SceneItem[]>(initial.scenes);
-  const [activeSceneId, setActiveSceneId] = useState<string>(initial.scenes[0]?.id ?? 'intro');
+  const initialShisa = useMemo(() => loadInitialShisaScenes(), []);
+  const [program, setProgram] = useState<ProgramId>('shisa-kanko');
+  const [laranganScenes, setLaranganScenes] = useState<SceneItem[]>(initial.scenes);
+  const [shisaScenes, setShisaScenes] = useState<SceneItem[]>(initialShisa);
+  const scenes = program === 'shisa-kanko' ? shisaScenes : laranganScenes;
+  const setScenes = program === 'shisa-kanko' ? setShisaScenes : setLaranganScenes;
+  const [activeSceneId, setActiveSceneId] = useState<string>(initialShisa[0]?.id ?? 'sk-intro');
   const [activeTab, setActiveTab] = useState<ActiveTab>('preview');
   const [selectedVoice, setSelectedVoice] = useState<VoiceId>(initial.selectedVoice);
   const [showSubtitles, setShowSubtitles] = useState<boolean>(initial.showSubtitles);
@@ -116,9 +146,10 @@ export default function App() {
   const batchAbortRef = useRef<AbortController | null>(null);
 
   const [isExporting, setIsExporting] = useState(false);
+  const [exportFormat, setExportFormat] = useState<ExportFormat>('mp4');
   const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
-  const [exportedVideoUrl, setExportedVideoUrl] = useState<string | null>(null);
+  const [exportedVideo, setExportedVideo] = useState<ExportedVideoMeta | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
 
   const [media, setMedia] = useState<LoadedMedia>({ poses: {}, logo: null });
@@ -141,19 +172,19 @@ export default function App() {
   const activeScene = scenes[activeSceneIdx] ?? scenes[0];
   const activeClip = audioClips[activeScene.id];
   const activeDurationSec = activeClip
-    ? Math.max(2.5, activeClip.durationSec + 0.55)
+    ? Math.max(1.5, activeClip.durationSec)
     : activeScene.defaultDurationSec;
 
   const sceneTimeRef = useRef(sceneTimeSec);
   sceneTimeRef.current = sceneTimeSec;
   const lastFrameWallRef = useRef<number>(0);
 
-  // Total timeline calculations
+  // Total timeline calculations (exact audio duration per scene)
   const sceneDurations = useMemo(
     () =>
       scenes.map((s) => {
         const clip = audioClips[s.id];
-        return clip ? Math.max(2.5, clip.durationSec + 0.55) : s.defaultDurationSec;
+        return clip ? Math.max(1.5, clip.durationSec) : s.defaultDurationSec;
       }),
     [scenes, audioClips]
   );
@@ -173,12 +204,13 @@ export default function App() {
   // Persist edited scripts & preferences
   useEffect(() => {
     try {
-      const payload: StoredState = { scenes, selectedVoice, showSubtitles };
+      const payload: StoredState = { scenes: laranganScenes, selectedVoice, showSubtitles };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      localStorage.setItem(SHISA_STORAGE_KEY, JSON.stringify(shisaScenes));
     } catch {
       // Ignore quota errors
     }
-  }, [scenes, selectedVoice, showSubtitles]);
+  }, [laranganScenes, shisaScenes, selectedVoice, showSubtitles]);
 
   // Preload mascot imagery & logo
   useEffect(() => {
@@ -194,7 +226,7 @@ export default function App() {
     };
   }, []);
 
-  // Preload bundled AI narration WAV clips matching current scripts
+  // Preload bundled AI narration WAV clips matching current scripts (both programs)
   const preloadedAudioRef = useRef<
     Record<string, { url: string; mimeType: string; durationSec: number; voiceId: VoiceId; narrationHash: string }> | null
   >(null);
@@ -214,7 +246,7 @@ export default function App() {
           preloadedAudioRef.current = manifest;
           const nextClips: Record<string, SceneAudioClip> = {};
           const nextStatus: Record<string, AudioStatus> = {};
-          for (const scene of initial.scenes) {
+          for (const scene of [...initial.scenes, ...initialShisa]) {
             const entry = manifest[scene.id];
             if (!entry) continue;
             if (hashNarration(scene.narration, entry.voiceId) === entry.narrationHash) {
@@ -241,7 +273,7 @@ export default function App() {
     return () => {
       mounted = false;
     };
-  }, [initial.scenes]);
+  }, [initial.scenes, initialShisa]);
 
   // Initialize shared Three.js moving 3D hazard scene engine once
   useEffect(() => {
@@ -262,9 +294,9 @@ export default function App() {
   // Cleanup object URLs on unmount
   useEffect(() => {
     return () => {
-      if (exportedVideoUrl) URL.revokeObjectURL(exportedVideoUrl);
+      if (exportedVideo?.url) URL.revokeObjectURL(exportedVideo.url);
     };
-  }, [exportedVideoUrl]);
+  }, [exportedVideo?.url]);
 
   // Stop audition audio when leaving editor or switching scene
   useEffect(() => {
@@ -302,6 +334,7 @@ export default function App() {
         showSubtitles,
         audioLevel: playing && activeClip && !isMuted ? 0.55 + Math.sin(timeSec * 8) * 0.25 : 0,
         backgroundCanvas: bg3d,
+        program,
       });
     },
     [
@@ -314,6 +347,7 @@ export default function App() {
       showSubtitles,
       isMuted,
       use3DVisuals,
+      program,
     ]
   );
 
@@ -390,12 +424,17 @@ export default function App() {
       lastFrameWallRef.current = now;
 
       const audioEl = previewAudioRef.current;
+      const audioActive = Boolean(
+        audioEl && activeClip && !audioEl.paused && !audioEl.ended && audioEl.readyState >= 2
+      );
       let nextTime = sceneTimeRef.current + dt;
-      if (audioEl && activeClip && !audioEl.paused && !audioEl.ended && audioEl.currentTime > 0) {
-        nextTime = Math.max(nextTime, audioEl.currentTime);
+      if (audioActive && audioEl) {
+        // Lock visual timeline strictly to the real audio playback clock
+        nextTime = audioEl.currentTime;
       }
 
-      if (nextTime >= activeDurationSec) {
+      const audioFinished = Boolean(audioEl && activeClip && audioEl.ended);
+      if (audioFinished || (!audioActive && nextTime >= activeDurationSec) || nextTime >= activeDurationSec + 0.08) {
         if (activeSceneIdx < scenes.length - 1) {
           const nextScene = scenes[activeSceneIdx + 1];
           if (audioEl) {
@@ -614,37 +653,64 @@ export default function App() {
     setIsBatchGenerating(false);
   };
 
-  const handleStartExport = async () => {
+  const handleStartExport = async (scope: 'full' | 'single' = 'full') => {
     setExportError(null);
     setIsPlaying(false);
-    if (exportedVideoUrl) {
-      URL.revokeObjectURL(exportedVideoUrl);
-      setExportedVideoUrl(null);
+    if (exportedVideo?.url) {
+      URL.revokeObjectURL(exportedVideo.url);
+      setExportedVideo(null);
     }
+
+    const targetScenes = scope === 'single' ? [activeScene] : scenes;
+    const basePrefix =
+      program === 'shisa-kanko' ? 'PT_TTRI_Shisa_Kanko_QM_GP' : 'PT_TTRI_10_Larangan_QM_GP';
+    const baseFilename =
+      scope === 'single'
+        ? `PT_TTRI_QM_GP_${activeScene.id}`
+        : basePrefix;
 
     const controller = new AbortController();
     exportAbortRef.current = controller;
     setIsExporting(true);
+    setActiveTab('export');
     setExportProgress({
       percent: 0,
       currentSceneIndex: 0,
-      totalScenes: scenes.length,
+      totalScenes: targetScenes.length,
       label: 'Menyiapkan audio & frame video...',
     });
 
     try {
-      const blob = await exportVideoWebm({
-        scenes,
+      const result = await exportVideo({
+        scenes: targetScenes,
         audioClips,
         media,
         showSubtitles,
+        outputFormat: exportFormat,
+        baseFilename,
         engine3d: engine3dRef.current,
         use3DVisuals,
+        program,
         onProgress: setExportProgress,
         signal: controller.signal,
       });
-      const url = URL.createObjectURL(blob);
-      setExportedVideoUrl(url);
+      const url = URL.createObjectURL(result.blob);
+      setExportedVideo({
+        url,
+        filename: result.filename,
+        extension: result.extension,
+        sizeBytes: result.sizeBytes,
+        warning: result.warning,
+      });
+
+      // Automatically trigger browser file download
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = result.filename;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
     } catch (err) {
       if (!controller.signal.aborted) {
         setExportError(err instanceof Error ? err.message : 'Gagal mengekspor video.');
@@ -705,9 +771,26 @@ export default function App() {
     setActiveTab('preview');
   };
 
+  const handleProgramChange = (nextProgram: ProgramId) => {
+    if (nextProgram === program) return;
+    setIsPlaying(false);
+    const audioEl = previewAudioRef.current;
+    if (audioEl) {
+      audioEl.pause();
+      audioEl.currentTime = 0;
+      audioEl.dataset.clipUrl = '';
+    }
+    setProgram(nextProgram);
+    const targetList = nextProgram === 'shisa-kanko' ? shisaScenes : laranganScenes;
+    setActiveSceneId(targetList[0]?.id ?? (nextProgram === 'shisa-kanko' ? 'sk-intro' : 'intro'));
+    setSceneTimeSec(0);
+    sceneTimeRef.current = 0;
+  };
+
   const handleResetScenes = () => {
-    setScenes(DEFAULT_SCENES);
-    setActiveSceneId(DEFAULT_SCENES[0].id);
+    const defaults = program === 'shisa-kanko' ? SHISA_KANKO_SCENES : DEFAULT_SCENES;
+    setScenes(defaults);
+    setActiveSceneId(defaults[0].id);
     setSelectedVoice('Puck');
     setSceneTimeSec(0);
     setIsPlaying(false);
@@ -715,7 +798,7 @@ export default function App() {
     if (manifest) {
       const nextClips: Record<string, SceneAudioClip> = {};
       const nextStatus: Record<string, AudioStatus> = {};
-      for (const scene of DEFAULT_SCENES) {
+      for (const scene of defaults) {
         const entry = manifest[scene.id];
         if (entry && hashNarration(scene.narration, entry.voiceId) === entry.narrationHash) {
           nextClips[scene.id] = {
@@ -729,8 +812,8 @@ export default function App() {
           nextStatus[scene.id] = 'ready';
         }
       }
-      setAudioClips(nextClips);
-      setAudioStatus(nextStatus);
+      setAudioClips((prev) => ({ ...prev, ...nextClips }));
+      setAudioStatus((prev) => ({ ...prev, ...nextStatus }));
     }
   };
 
@@ -842,6 +925,8 @@ export default function App() {
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         <div className="hidden lg:block lg:h-full">
           <SceneSidebar
+            program={program}
+            onProgramChange={handleProgramChange}
             scenes={scenes}
             activeSceneId={activeScene.id}
             audioClips={audioClips}
@@ -865,7 +950,9 @@ export default function App() {
                     <span>{readyCount}/{scenes.length} narasi suara siap</span>
                   </p>
                   <h1 className="mt-1 text-xl font-bold tracking-tight text-white lg:text-2xl">
-                    Sepuluh Larangan Divisi Inspeksi QM-GP — PT TTRI
+                    {program === 'shisa-kanko'
+                      ? 'Shisa Kanko Divisi Inspeksi QM-GP — PT TTRI'
+                      : 'Sepuluh Larangan Divisi Inspeksi QM-GP — PT TTRI'}
                   </h1>
                 </div>
 
@@ -1091,16 +1178,38 @@ export default function App() {
               </div>
 
               {/* Mobile scene strip */}
-              <div className="lg:hidden">
-                <div className="mb-2 flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-300">Pilih Adegan</span>
+              <div className="lg:hidden space-y-2.5">
+                <div className="grid grid-cols-2 gap-1 rounded-lg border border-slate-800 bg-[#0E151D] p-1">
                   <button
                     type="button"
-                    onClick={() => setIsAdaptModalOpen(true)}
-                    className="text-xs font-semibold text-teal-400"
+                    onClick={() => handleProgramChange('larangan')}
+                    className={`rounded-md px-2 py-1.5 text-xs font-bold transition-colors ${
+                      program === 'larangan' ? 'bg-red-500/20 text-red-300' : 'text-slate-400'
+                    }`}
                   >
-                    Tempel SOP Asli
+                    10 Larangan
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => handleProgramChange('shisa-kanko')}
+                    className={`rounded-md px-2 py-1.5 text-xs font-bold transition-colors ${
+                      program === 'shisa-kanko' ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400'
+                    }`}
+                  >
+                    Shisa Kanko
+                  </button>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-300">Pilih Adegan</span>
+                  {program === 'larangan' && (
+                    <button
+                      type="button"
+                      onClick={() => setIsAdaptModalOpen(true)}
+                      className="text-xs font-semibold text-teal-400"
+                    >
+                      Tempel SOP Asli
+                    </button>
+                  )}
                 </div>
                 <div className="studio-scroll flex gap-2 overflow-x-auto pb-2">
                   {scenes.map((scene) => {
@@ -1116,7 +1225,13 @@ export default function App() {
                             : 'border-slate-800 bg-[#0E151D] text-slate-300'
                         }`}
                       >
-                        {scene.kind === 'intro' ? 'Intro' : scene.kind === 'closing' ? 'Penutup' : `Larangan ${scene.indexLabel}`}
+                        {scene.kind === 'intro'
+                          ? 'Intro'
+                          : scene.kind === 'closing'
+                            ? 'Penutup'
+                            : program === 'shisa-kanko'
+                              ? `Poin ${scene.indexLabel}`
+                              : `Larangan ${scene.indexLabel}`}
                       </button>
                     );
                   })}
@@ -1143,11 +1258,14 @@ export default function App() {
           {activeTab === 'export' && (
             <ExportPanel
               scenes={scenes}
+              activeScene={activeScene}
               audioClips={audioClips}
               selectedVoice={selectedVoice}
               onVoiceChange={setSelectedVoice}
               showSubtitles={showSubtitles}
               onToggleSubtitles={setShowSubtitles}
+              exportFormat={exportFormat}
+              onExportFormatChange={setExportFormat}
               isBatchGenerating={isBatchGenerating}
               batchProgress={batchProgress}
               batchError={batchError}
@@ -1156,7 +1274,7 @@ export default function App() {
               isExporting={isExporting}
               exportProgress={exportProgress}
               exportError={exportError}
-              exportedVideoUrl={exportedVideoUrl}
+              exportedVideo={exportedVideo}
               onStartExport={handleStartExport}
               onCancelExport={handleCancelExport}
             />

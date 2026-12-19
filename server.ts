@@ -2,6 +2,9 @@ import express from 'express';
 import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
+import crypto from 'crypto';
+import { spawn } from 'child_process';
 import { GoogleGenAI } from '@google/genai';
 
 dotenv.config();
@@ -158,10 +161,28 @@ app.post('/api/tts', async (req, res) => {
       return;
     }
 
-    // Calculate approximate duration from 24kHz mono 16-bit WAV bytes (48000 bytes/sec)
+    // Calculate exact duration from WAV fmt and data chunks
     const rawBuffer = Buffer.from(audio.data, 'base64');
-    const pcmBytes = Math.max(0, rawBuffer.length - 44);
-    const durationSec = Math.max(1.5, Number((pcmBytes / 48000).toFixed(2)));
+    let sampleRate = 24000;
+    let numChannels = 1;
+    let bitsPerSample = 16;
+    let dataSize = Math.max(0, rawBuffer.length - 44);
+    let offset = 12;
+    while (offset + 8 <= rawBuffer.length) {
+      const chunkId = rawBuffer.toString('ascii', offset, offset + 4);
+      const chunkSize = rawBuffer.readUInt32LE(offset + 4);
+      if (chunkId === 'fmt ') {
+        numChannels = rawBuffer.readUInt16LE(offset + 10);
+        sampleRate = rawBuffer.readUInt32LE(offset + 12);
+        bitsPerSample = rawBuffer.readUInt16LE(offset + 22);
+      } else if (chunkId === 'data') {
+        dataSize = Math.min(chunkSize, rawBuffer.length - offset - 8);
+        break;
+      }
+      offset += 8 + chunkSize;
+    }
+    const byteRate = Math.max(1, sampleRate * numChannels * (bitsPerSample / 8));
+    const durationSec = Math.max(1.0, Number((dataSize / byteRate).toFixed(2)));
 
     res.json({
       audioBase64: audio.data,
@@ -305,6 +326,163 @@ app.post('/api/script/adapt', async (req, res) => {
     const { status, message } = extractApiError(err);
     res.status(status).json({ error: message });
   }
+});
+
+const MAX_UPLOAD_BYTES = 200 * 1024 * 1024; // 200 MB safety cap
+
+app.post('/api/export/mp4', (req, res) => {
+  const contentLength = Number(req.headers['content-length'] || 0);
+  if (contentLength > MAX_UPLOAD_BYTES) {
+    res.status(413).json({ error: 'Ukuran berkas rekaman melebihi batas 200 MB.' });
+    return;
+  }
+
+  const jobId = crypto.randomUUID();
+  const inPath = path.join(os.tmpdir(), `ttri-in-${jobId}.webm`);
+  const outPath = path.join(os.tmpdir(), `ttri-out-${jobId}.mp4`);
+
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    fs.promises.unlink(inPath).catch(() => {});
+    fs.promises.unlink(outPath).catch(() => {});
+  };
+
+  let receivedBytes = 0;
+  let aborted = false;
+  const writeStream = fs.createWriteStream(inPath);
+
+  req.on('data', (chunk: Buffer) => {
+    receivedBytes += chunk.length;
+    if (receivedBytes > MAX_UPLOAD_BYTES && !aborted) {
+      aborted = true;
+      writeStream.destroy();
+      cleanup();
+      if (!res.headersSent) {
+        res.status(413).json({ error: 'Ukuran berkas rekaman melebihi batas 200 MB.' });
+      }
+      req.destroy();
+    }
+  });
+
+  req.on('error', () => {
+    if (!aborted) {
+      aborted = true;
+      writeStream.destroy();
+      cleanup();
+      if (!res.headersSent) {
+        res.status(400).json({ error: 'Unggahan rekaman video terputus.' });
+      }
+    }
+  });
+
+  writeStream.on('error', () => {
+    if (!aborted) {
+      aborted = true;
+      cleanup();
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Gagal menyimpan berkas sementara di server.' });
+      }
+    }
+  });
+
+  writeStream.on('finish', () => {
+    if (aborted) return;
+    if (receivedBytes < 1024) {
+      cleanup();
+      res.status(400).json({ error: 'Data video rekaman kosong atau terlalu kecil.' });
+      return;
+    }
+
+    const args = [
+      '-y',
+      '-i',
+      inPath,
+      '-c:v',
+      'libx264',
+      '-preset',
+      'veryfast',
+      '-crf',
+      '22',
+      '-pix_fmt',
+      'yuv420p',
+      '-r',
+      '30',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '128k',
+      '-ar',
+      '44100',
+      '-movflags',
+      '+faststart',
+      outPath,
+    ];
+
+    const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderrTail = '';
+    proc.stderr.on('data', (chunk: Buffer) => {
+      stderrTail = (stderrTail + chunk.toString()).slice(-1500);
+    });
+
+    const killTimer = setTimeout(() => {
+      try {
+        proc.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+    }, 180_000);
+
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clearTimeout(killTimer);
+        try {
+          proc.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        cleanup();
+      }
+    });
+
+    proc.on('error', () => {
+      clearTimeout(killTimer);
+      cleanup();
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Konverter MP4 (FFmpeg) tidak tersedia di server.' });
+      }
+    });
+
+    proc.on('close', (code) => {
+      clearTimeout(killTimer);
+      if (res.headersSent) {
+        cleanup();
+        return;
+      }
+      if (code !== 0 || !fs.existsSync(outPath)) {
+        console.error('FFmpeg conversion failed:', stderrTail);
+        cleanup();
+        res.status(500).json({ error: 'Gagal mengonversi rekaman menjadi MP4.' });
+        return;
+      }
+
+      const stat = fs.statSync(outPath);
+      res.setHeader('Content-Type', 'video/mp4');
+      res.setHeader('Content-Length', String(stat.size));
+      res.setHeader('Content-Disposition', 'attachment; filename="PT_TTRI_10_Larangan_QM_GP.mp4"');
+
+      const readStream = fs.createReadStream(outPath);
+      readStream.on('error', () => {
+        cleanup();
+        res.end();
+      });
+      readStream.on('close', cleanup);
+      readStream.pipe(res);
+    });
+  });
+
+  req.pipe(writeStream);
 });
 
 async function startServer() {

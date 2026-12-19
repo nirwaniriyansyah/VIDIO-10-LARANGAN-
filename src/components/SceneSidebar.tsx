@@ -1,8 +1,10 @@
 import { CheckCircle2, FileText, Loader2, RotateCcw, Sparkles } from 'lucide-react';
 import { POSE_ASSETS } from '../data/defaultScenes';
-import type { AudioStatus, SceneAudioClip, SceneItem } from '../types/studio';
+import type { AudioStatus, ProgramId, SceneAudioClip, SceneItem } from '../types/studio';
 
 interface SceneSidebarProps {
+  program: ProgramId;
+  onProgramChange: (program: ProgramId) => void;
   scenes: SceneItem[];
   activeSceneId: string;
   audioClips: Record<string, SceneAudioClip>;
@@ -14,6 +16,8 @@ interface SceneSidebarProps {
 }
 
 export function SceneSidebar({
+  program,
+  onProgramChange,
   scenes,
   activeSceneId,
   audioClips,
@@ -45,16 +49,46 @@ export function SceneSidebar({
         </button>
       </div>
 
-      <div className="border-b border-slate-800/80 p-3">
-        <button
-          type="button"
-          onClick={onOpenAdaptModal}
-          disabled={isBatchGenerating}
-          className="flex w-full items-center justify-center gap-2 rounded-lg border border-teal-500/35 bg-teal-500/10 px-3 py-2 text-xs font-semibold text-teal-300 transition-colors hover:bg-teal-500/20 disabled:opacity-50 whitespace-nowrap"
-        >
-          <FileText className="h-3.5 w-3.5 shrink-0" />
-          <span>Tempel SOP 10 Larangan</span>
-        </button>
+      {/* Program Module Switcher */}
+      <div className="border-b border-slate-800/80 p-3 space-y-2">
+        <div className="grid grid-cols-2 gap-1 rounded-lg border border-slate-800 bg-[#0B1117] p-1">
+          <button
+            type="button"
+            disabled={isBatchGenerating}
+            onClick={() => onProgramChange('larangan')}
+            className={`rounded-md px-2 py-1.5 text-[11px] font-bold transition-colors whitespace-nowrap ${
+              program === 'larangan'
+                ? 'bg-red-500/20 text-red-300'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            10 Larangan
+          </button>
+          <button
+            type="button"
+            disabled={isBatchGenerating}
+            onClick={() => onProgramChange('shisa-kanko')}
+            className={`rounded-md px-2 py-1.5 text-[11px] font-bold transition-colors whitespace-nowrap ${
+              program === 'shisa-kanko'
+                ? 'bg-emerald-500/20 text-emerald-300'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            Shisa Kanko
+          </button>
+        </div>
+
+        {program === 'larangan' && (
+          <button
+            type="button"
+            onClick={onOpenAdaptModal}
+            disabled={isBatchGenerating}
+            className="flex w-full items-center justify-center gap-2 rounded-lg border border-teal-500/35 bg-teal-500/10 px-3 py-2 text-xs font-semibold text-teal-300 transition-colors hover:bg-teal-500/20 disabled:opacity-50 whitespace-nowrap"
+          >
+            <FileText className="h-3.5 w-3.5 shrink-0" />
+            <span>Tempel SOP 10 Larangan</span>
+          </button>
+        )}
       </div>
 
       <nav className="studio-scroll flex-1 overflow-y-auto p-2" aria-label="Daftar adegan video">

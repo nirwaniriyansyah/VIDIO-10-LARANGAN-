@@ -106,7 +106,7 @@ export const DEFAULT_SCENES: SceneItem[] = [
     severity: 'info',
     pose: 'intro',
     iconKey: 'shield',
-    defaultDurationSec: 12.5,
+    defaultDurationSec: 18.49,
   },
   {
     id: 'rule-01',
@@ -123,7 +123,7 @@ export const DEFAULT_SCENES: SceneItem[] = [
     severity: 'kritis',
     pose: 'stop',
     iconKey: 'shield',
-    defaultDurationSec: 15,
+    defaultDurationSec: 21.2,
   },
   {
     id: 'rule-02',
@@ -140,7 +140,7 @@ export const DEFAULT_SCENES: SceneItem[] = [
     severity: 'tinggi',
     pose: 'present',
     iconKey: 'truck',
-    defaultDurationSec: 12.5,
+    defaultDurationSec: 16.39,
   },
   {
     id: 'rule-03',
@@ -157,7 +157,7 @@ export const DEFAULT_SCENES: SceneItem[] = [
     severity: 'kritis',
     pose: 'caution',
     iconKey: 'crane',
-    defaultDurationSec: 13.5,
+    defaultDurationSec: 16.66,
   },
   {
     id: 'rule-04',
@@ -174,7 +174,7 @@ export const DEFAULT_SCENES: SceneItem[] = [
     severity: 'tinggi',
     pose: 'stop',
     iconKey: 'ruler',
-    defaultDurationSec: 13,
+    defaultDurationSec: 18.63,
   },
   {
     id: 'rule-05',
@@ -191,7 +191,7 @@ export const DEFAULT_SCENES: SceneItem[] = [
     severity: 'kritis',
     pose: 'caution',
     iconKey: 'flame',
-    defaultDurationSec: 12.5,
+    defaultDurationSec: 16.32,
   },
   {
     id: 'rule-06',
@@ -208,7 +208,7 @@ export const DEFAULT_SCENES: SceneItem[] = [
     severity: 'kritis',
     pose: 'present',
     iconKey: 'alert',
-    defaultDurationSec: 13.5,
+    defaultDurationSec: 16.49,
   },
   {
     id: 'rule-07',
@@ -225,7 +225,7 @@ export const DEFAULT_SCENES: SceneItem[] = [
     severity: 'tinggi',
     pose: 'inspect',
     iconKey: 'layers',
-    defaultDurationSec: 17.5,
+    defaultDurationSec: 21.63,
   },
   {
     id: 'rule-08',
@@ -242,7 +242,7 @@ export const DEFAULT_SCENES: SceneItem[] = [
     severity: 'kritis',
     pose: 'stop',
     iconKey: 'spark',
-    defaultDurationSec: 14.5,
+    defaultDurationSec: 18.96,
   },
   {
     id: 'rule-09',
@@ -259,7 +259,7 @@ export const DEFAULT_SCENES: SceneItem[] = [
     severity: 'kritis',
     pose: 'caution',
     iconKey: 'eye-off',
-    defaultDurationSec: 13.5,
+    defaultDurationSec: 17.53,
   },
   {
     id: 'rule-10',
@@ -276,7 +276,7 @@ export const DEFAULT_SCENES: SceneItem[] = [
     severity: 'kritis',
     pose: 'inspect',
     iconKey: 'circle-stop',
-    defaultDurationSec: 14,
+    defaultDurationSec: 16.41,
   },
   {
     id: 'closing',
@@ -293,7 +293,7 @@ export const DEFAULT_SCENES: SceneItem[] = [
     severity: 'info',
     pose: 'closing',
     iconKey: 'check',
-    defaultDurationSec: 14.5,
+    defaultDurationSec: 18.47,
   },
 ];
 

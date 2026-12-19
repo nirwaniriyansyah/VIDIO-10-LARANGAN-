@@ -1,5 +1,5 @@
 import { COMPANY_LOGO_URL, POSE_ASSETS } from '../data/defaultScenes';
-import type { IconKey, PoseKey, SceneItem } from '../types/studio';
+import type { IconKey, PoseKey, ProgramId, SceneItem } from '../types/studio';
 
 export const CANVAS_WIDTH = 1280;
 export const CANVAS_HEIGHT = 720;
@@ -362,6 +362,7 @@ export interface RenderFrameParams {
   showSubtitles: boolean;
   audioLevel?: number;
   backgroundCanvas?: HTMLCanvasElement | null;
+  program?: ProgramId;
 }
 
 export function renderVideoFrame({
@@ -377,6 +378,7 @@ export function renderVideoFrame({
   showSubtitles,
   audioLevel = 0,
   backgroundCanvas = null,
+  program = 'larangan',
 }: RenderFrameParams) {
   const W = CANVAS_WIDTH;
   const H = CANVAS_HEIGHT;
@@ -449,7 +451,12 @@ export function renderVideoFrame({
       ctx.fillStyle = '#00C4C4';
       ctx.fillRect(sx, 0, segW, railH);
     } else if (i === sceneIndex) {
-      ctx.fillStyle = scene.kind === 'rule' ? '#EF4444' : '#00C4C4';
+      ctx.fillStyle =
+        scene.kind === 'rule'
+          ? program === 'shisa-kanko'
+            ? '#22C55E'
+            : '#EF4444'
+          : '#00C4C4';
       ctx.fillRect(sx, 0, segW * progress, railH);
     }
   }
@@ -496,16 +503,19 @@ export function renderVideoFrame({
   }
 
   // 5. Severity / Rule Accent Palette
+  const isShisa = program === 'shisa-kanko';
   const accentColor =
     scene.kind === 'intro'
       ? '#00C4C4'
       : scene.kind === 'closing'
         ? '#22C55E'
-        : scene.severity === 'kritis'
-          ? '#EF4444'
-          : scene.severity === 'tinggi'
-            ? '#F59E0B'
-            : '#38BDF8';
+        : isShisa
+          ? '#22C55E'
+          : scene.severity === 'kritis'
+            ? '#EF4444'
+            : scene.severity === 'tinggi'
+              ? '#F59E0B'
+              : '#38BDF8';
 
   // 6. Main Content Block
   const slideOffset = (1 - enter) * 28;
@@ -516,7 +526,6 @@ export function renderVideoFrame({
   ctx.translate(0, slideOffset);
 
   if (scene.kind === 'rule') {
-    // Crisp animated prohibition stamp emblem (no emoji!)
     const badgeCx = textX + 38;
     const badgeCy = contentTopY + 34;
     const scale = 0.78 + enterBadge * 0.22;
@@ -530,22 +539,24 @@ export function renderVideoFrame({
     ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
     ctx.fill();
     ctx.lineWidth = 5;
-    ctx.strokeStyle = '#EF4444';
+    ctx.strokeStyle = isShisa ? '#22C55E' : '#EF4444';
     ctx.stroke();
 
     drawVectorIcon(ctx, scene.iconKey, 0, 0, 42, '#F8FAFC');
 
-    // Diagonal prohibition slash animated drawing
-    const slashT = easeOutCubic(Math.min(1, Math.max(0, (sceneTimeSec - 0.18) / 0.35)));
-    if (slashT > 0) {
-      const len = 24;
-      ctx.beginPath();
-      ctx.moveTo(-len, -len);
-      ctx.lineTo(-len + len * 2 * slashT, -len + len * 2 * slashT);
-      ctx.lineWidth = 5;
-      ctx.strokeStyle = '#EF4444';
-      ctx.lineCap = 'round';
-      ctx.stroke();
+    if (!isShisa) {
+      // Diagonal prohibition slash animated drawing
+      const slashT = easeOutCubic(Math.min(1, Math.max(0, (sceneTimeSec - 0.18) / 0.35)));
+      if (slashT > 0) {
+        const len = 24;
+        ctx.beginPath();
+        ctx.moveTo(-len, -len);
+        ctx.lineTo(-len + len * 2 * slashT, -len + len * 2 * slashT);
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = '#EF4444';
+        ctx.lineCap = 'round';
+        ctx.stroke();
+      }
     }
     ctx.restore();
 
@@ -553,17 +564,28 @@ export function renderVideoFrame({
     ctx.fillStyle = accentColor;
     ctx.font = '700 15px "JetBrains Mono", monospace';
     ctx.textBaseline = 'alphabetic';
-    const sevText =
-      scene.severity === 'kritis'
-        ? 'PELANGGARAN KRITIS'
-        : scene.severity === 'tinggi'
-          ? 'RISIKO TINGGI'
-          : 'DISIPLIN WAJIB';
-    ctx.fillText(`LARANGAN ${scene.indexLabel} / 10  ·  ${sevText}`, textX + 90, contentTopY + 30);
+    if (isShisa) {
+      ctx.fillText(
+        `SHISA KANKO ${scene.indexLabel} / 09  ·  LIHAT, TUNJUK, UCAPKAN`,
+        textX + 90,
+        contentTopY + 30
+      );
+      ctx.fillStyle = '#CBD5E1';
+      ctx.font = '500 15px "DM Sans", system-ui, sans-serif';
+      ctx.fillText('Konfirmasi Aman · Stockpile & Area Gudang PT TTRI', textX + 90, contentTopY + 54);
+    } else {
+      const sevText =
+        scene.severity === 'kritis'
+          ? 'PELANGGARAN KRITIS'
+          : scene.severity === 'tinggi'
+            ? 'RISIKO TINGGI'
+            : 'DISIPLIN WAJIB';
+      ctx.fillText(`LARANGAN ${scene.indexLabel} / 10  ·  ${sevText}`, textX + 90, contentTopY + 30);
 
-    ctx.fillStyle = '#CBD5E1';
-    ctx.font = '500 15px "DM Sans", system-ui, sans-serif';
-    ctx.fillText('Aturan Mutu & Keselamatan Kerja PT TTRI', textX + 90, contentTopY + 54);
+      ctx.fillStyle = '#CBD5E1';
+      ctx.font = '500 15px "DM Sans", system-ui, sans-serif';
+      ctx.fillText('Aturan Mutu & Keselamatan Kerja PT TTRI', textX + 90, contentTopY + 54);
+    }
   } else {
     // Intro or Closing emblem + kicker
     ctx.fillStyle = accentColor;

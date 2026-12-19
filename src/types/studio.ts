@@ -71,3 +71,5 @@ export interface SceneAudioClip {
 export type AudioStatus = 'idle' | 'generating' | 'ready' | 'error';
 
 export type ActiveTab = 'preview' | 'editor' | 'export';
+
+export type ProgramId = 'larangan' | 'shisa-kanko';

@@ -565,6 +565,15 @@ export class GP3DSceneEngine {
       'rule-08': () => this.createRule08GrinderSparks(),
       'rule-09': () => this.createRule09BlindSpot(),
       'rule-10': () => this.createRule10RoundBillet(),
+      'sk-01': () => this.createSk01NeatStack(),
+      'sk-02': () => this.createSk02VehicleDistance(),
+      'sk-03': () => this.createSk03Gantry5m(),
+      'sk-04': () => this.createSk04SlabRackStable(),
+      'sk-05': () => this.createSk05RackFrontClear(),
+      'sk-06': () => this.createSk06CrossLane(),
+      'sk-07': () => this.createSk07NoOverheadLoad(),
+      'sk-08': () => this.createSk08SignalmanReady(),
+      'sk-09': () => this.createSk09Grinding3m(),
     };
 
     for (const [id, fn] of Object.entries(builders)) {
@@ -1241,6 +1250,546 @@ export class GP3DSceneEngine {
         rollingBillet.position.set(x, y, -0.2);
         rollingBillet.rotation.y = cycle * Math.PI * 3;
         worker.rightArm.rotation.z = 1.9 + Math.sin(t * 4) * 0.12;
+      },
+    };
+  }
+
+  // Shisa Kanko helper: blue A-frame steel slab inspection rack matching warehouse photo
+  private buildInspectionRack(): THREE.Group {
+    const rack = new THREE.Group();
+    const blueMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.45, metalness: 0.6 });
+    const base = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.22, 2.2), blueMat);
+    base.position.y = 0.11;
+    base.castShadow = true;
+    rack.add(base);
+
+    for (const x of [-1.05, 0, 1.05]) {
+      for (const s of [-1, 1]) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.45, 0.14), blueMat);
+        post.position.set(x, 0.85, s * 0.34);
+        post.rotation.x = s * 0.24;
+        post.castShadow = true;
+        rack.add(post);
+      }
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 0.42), blueMat);
+      cap.position.set(x, 1.54, 0);
+      rack.add(cap);
+    }
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.12, 0.14), blueMat);
+    bar.position.set(0, 1.5, 0);
+    rack.add(bar);
+    return rack;
+  }
+
+  // Shisa Kanko 01: Pastikan tumpukan billet rapi, stabil & tidak miring
+  private createSk01NeatStack(): RuleRig {
+    const root = new THREE.Group();
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.42, metalness: 0.72 });
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.88 });
+    const okMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.75 });
+
+    for (const sx of [0.3, 2.9]) {
+      for (const tz of [-0.9, 0.9]) {
+        const skid = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.12, 0.22), woodMat);
+        skid.position.set(sx, 0.06, tz - 0.6);
+        root.add(skid);
+      }
+      for (let row = 0; row < 4; row++) {
+        for (let col = 0; col < 3; col++) {
+          const b = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.32, 2.5), steelMat);
+          b.position.set(sx - 0.62 + col * 0.62, 0.28 + row * 0.36, -0.6);
+          b.castShadow = true;
+          b.receiveShadow = true;
+          root.add(b);
+        }
+      }
+    }
+
+    // Crisp emerald vertical plumb lines verifying 90° level stack
+    const guides: THREE.Mesh[] = [];
+    for (const gx of [-0.72, 1.32, 1.88, 3.92]) {
+      const line = new THREE.Mesh(new THREE.BoxGeometry(0.06, 2.0, 0.06), okMat.clone());
+      line.position.set(gx, 1.0, 0.7);
+      root.add(line);
+      guides.push(line);
+    }
+
+    const safePad = buildDangerDisc(1.4, 0x22c55e, 0.16);
+    safePad.position.set(1.5, 0.025, 2.2);
+    root.add(safePad);
+
+    const worker = buildWorkerModel(this.helmetLogoTex, true);
+    worker.group.position.set(1.5, 0, 2.2);
+    worker.group.rotation.y = Math.PI - 0.22;
+    root.add(worker.group);
+
+    const lbl = createLabelSprite('TIDAK MIRING · AMAN!', '#16a34a', '#ffffff', 340, 56);
+    lbl.position.set(1.6, 2.55, -0.6);
+    root.add(lbl);
+
+    return {
+      root,
+      camPos: [-1.4, 3.0, 7.6],
+      lookAt: [-0.8, 1.05, 0.0],
+      update: (t) => {
+        // Signature Shisa Kanko point-and-call gesture
+        worker.rightArm.rotation.x = -2.05 + Math.sin(t * 2.8) * 0.14;
+        worker.rightArm.rotation.z = -0.15;
+        worker.head.rotation.x = -0.22 + Math.sin(t * 1.4) * 0.06;
+        for (const g of guides) {
+          (g.material as THREE.MeshBasicMaterial).opacity = 0.45 + Math.abs(Math.sin(t * 2.4)) * 0.45;
+        }
+      },
+    };
+  }
+
+  // Shisa Kanko 02: Jaga jarak aman dari kendaraan yang beroperasi / melintas
+  private createSk02VehicleDistance(): RuleRig {
+    const root = new THREE.Group();
+    const road = new THREE.Mesh(
+      new THREE.PlaneGeometry(4.4, 24),
+      new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.9 })
+    );
+    road.rotation.x = -Math.PI / 2;
+    road.position.set(2.3, 0.015, 0);
+    root.add(road);
+
+    const sepLine = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.16, 20),
+      new THREE.MeshBasicMaterial({ color: 0xfacc15 })
+    );
+    sepLine.rotation.x = -Math.PI / 2;
+    sepLine.position.set(0.15, 0.028, 0);
+    root.add(sepLine);
+
+    const safeWalk = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.9, 16),
+      new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.22 })
+    );
+    safeWalk.rotation.x = -Math.PI / 2;
+    safeWalk.position.set(-0.9, 0.02, 0);
+    root.add(safeWalk);
+
+    const truck = buildTruckModel(0xef4444);
+    truck.group.position.set(2.3, 0, -4);
+    root.add(truck.group);
+
+    const worker = buildWorkerModel(this.helmetLogoTex, true);
+    worker.group.position.set(-0.75, 0, 1.4);
+    worker.group.rotation.y = Math.PI / 2 - 0.15;
+    root.add(worker.group);
+
+    const lbl = createLabelSprite('JAGA JARAK KENDARAAN', '#16a34a', '#ffffff', 350, 56);
+    lbl.position.set(1.2, 2.75, 0.0);
+    root.add(lbl);
+
+    return {
+      root,
+      camPos: [-2.4, 3.6, 8.8],
+      lookAt: [-1.0, 1.0, 0],
+      update: (t) => {
+        const z = ((t * 2.4) % 16) - 8;
+        truck.group.position.z = z;
+        for (const w of truck.wheels) w.rotation.x = z * 2.2;
+        truck.beacon.scale.setScalar(1 + Math.sin(t * 9) * 0.22);
+        worker.rightArm.rotation.x = -1.55 + Math.sin(t * 2.8) * 0.12;
+        worker.head.rotation.y = Math.max(-0.5, Math.min(0.6, (z - 1.4) * 0.08));
+      },
+    };
+  }
+
+  // Shisa Kanko 03: Jaga jarak aman minimal 5 meter dari gantry crane
+  private createSk03Gantry5m(): RuleRig {
+    const root = new THREE.Group();
+    const legMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.45, metalness: 0.6 });
+    const beamMat = new THREE.MeshStandardMaterial({ color: 0x1e40af, roughness: 0.45, metalness: 0.6 });
+    const railMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.35, metalness: 0.85 });
+
+    // Ground rails
+    for (const rz of [-2.2, 1.4]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(16, 0.12, 0.18), railMat);
+      rail.position.set(2.0, 0.06, rz);
+      root.add(rail);
+    }
+
+    // Moving gantry frame
+    const gantry = new THREE.Group();
+    for (const lz of [-2.2, 1.4]) {
+      for (const lx of [-1.2, 1.2]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.28, 5.2, 0.28), legMat);
+        leg.position.set(lx, 2.6, lz);
+        leg.castShadow = true;
+        gantry.add(leg);
+      }
+    }
+    const girder = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.55, 4.3), beamMat);
+    girder.position.set(0, 5.2, -0.4);
+    girder.castShadow = true;
+    gantry.add(girder);
+    gantry.position.x = 3.2;
+    root.add(gantry);
+
+    // 5m safe distance floor bar & emerald zone
+    const distBar = new THREE.Mesh(
+      new THREE.BoxGeometry(3.2, 0.06, 0.22),
+      new THREE.MeshBasicMaterial({ color: 0x22c55e })
+    );
+    distBar.position.set(0.7, 0.05, 1.6);
+    root.add(distBar);
+
+    const safeRing = buildDangerRing(1.1, 0x22c55e);
+    safeRing.position.set(-0.9, 0.03, 1.6);
+    root.add(safeRing);
+
+    const worker = buildWorkerModel(this.helmetLogoTex, true);
+    worker.group.position.set(-0.9, 0, 1.6);
+    worker.group.rotation.y = Math.PI / 2 - 0.15;
+    root.add(worker.group);
+
+    const lbl = createLabelSprite('JARAK 5M GANTRY AMAN', '#16a34a', '#ffffff', 350, 56);
+    lbl.position.set(1.2, 2.3, 1.2);
+    root.add(lbl);
+
+    return {
+      root,
+      camPos: [-2.4, 3.8, 9.8],
+      lookAt: [-0.8, 1.8, -0.2],
+      update: (t) => {
+        const gx = 3.4 + Math.sin(t * 0.65) * 1.1;
+        gantry.position.x = gx;
+        worker.rightArm.rotation.x = -1.95 + Math.sin(t * 2.5) * 0.12;
+        worker.head.rotation.x = -0.2;
+        distBar.scale.x = 0.92 + Math.sin(t * 2.2) * 0.08;
+      },
+    };
+  }
+
+  // Shisa Kanko 04: Slab diletakkan aman & stabil di rak inspeksi sebelum inspeksi
+  private createSk04SlabRackStable(): RuleRig {
+    const root = new THREE.Group();
+    const rack = this.buildInspectionRack();
+    rack.position.set(1.8, 0, -0.4);
+    root.add(rack);
+
+    // Two thick steel slabs safely resting angled inside rack
+    const slabMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.4, metalness: 0.78 });
+    for (const s of [-1, 1]) {
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(2.15, 1.28, 0.24), slabMat);
+      slab.position.set(1.8, 0.88, -0.4 + s * 0.68);
+      slab.rotation.x = s * 0.24;
+      slab.castShadow = true;
+      slab.receiveShadow = true;
+      root.add(slab);
+    }
+
+    const okFloor = new THREE.Mesh(
+      new THREE.RingGeometry(1.75, 1.92, 48),
+      new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.6, side: THREE.DoubleSide })
+    );
+    okFloor.rotation.x = -Math.PI / 2;
+    okFloor.position.set(1.8, 0.03, -0.4);
+    root.add(okFloor);
+
+    const worker = buildWorkerModel(this.helmetLogoTex, true);
+    worker.group.position.set(-0.65, 0, 1.3);
+    worker.group.rotation.y = 1.05;
+    root.add(worker.group);
+
+    const lbl = createLabelSprite('SLAB STABIL · AMAN!', '#16a34a', '#ffffff', 320, 56);
+    lbl.position.set(1.8, 2.35, -0.4);
+    root.add(lbl);
+
+    return {
+      root,
+      camPos: [-2.0, 3.0, 7.6],
+      lookAt: [-0.9, 0.95, 0],
+      update: (t) => {
+        worker.rightArm.rotation.x = -1.7 + Math.sin(t * 2.6) * 0.12;
+        worker.head.rotation.x = -0.1;
+        (okFloor.material as THREE.MeshBasicMaterial).opacity = 0.4 + Math.abs(Math.sin(t * 2.4)) * 0.4;
+      },
+    };
+  }
+
+  // Shisa Kanko 05: Pastikan tidak ada baja di depan rak inspeksi
+  private createSk05RackFrontClear(): RuleRig {
+    const root = new THREE.Group();
+    const rack = this.buildInspectionRack();
+    rack.position.set(1.9, 0, -1.2);
+    root.add(rack);
+
+    // Swept clean emerald floor clearance rectangle directly in front of rack
+    const clearZone = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.0, 2.1),
+      new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.25 })
+    );
+    clearZone.rotation.x = -Math.PI / 2;
+    clearZone.position.set(1.9, 0.025, 1.05);
+    root.add(clearZone);
+
+    const borderMat = new THREE.MeshBasicMaterial({ color: 0x4ade80 });
+    for (const [bx, bz, bw, bd] of [
+      [1.9, 0.0, 3.0, 0.1],
+      [1.9, 2.1, 3.0, 0.1],
+      [0.4, 1.05, 0.1, 2.1],
+      [3.4, 1.05, 0.1, 2.1],
+    ] as const) {
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.04, bd), borderMat);
+      strip.position.set(bx, 0.04, bz);
+      root.add(strip);
+    }
+
+    const worker = buildWorkerModel(this.helmetLogoTex, true);
+    worker.group.position.set(-0.55, 0, 1.2);
+    worker.group.rotation.y = 1.48;
+    root.add(worker.group);
+
+    const lbl = createLabelSprite('DEPAN RAK BERSIH!', '#16a34a', '#ffffff', 320, 56);
+    lbl.position.set(1.9, 2.25, -0.4);
+    root.add(lbl);
+
+    return {
+      root,
+      camPos: [-2.0, 3.2, 7.6],
+      lookAt: [-0.85, 0.9, 0.2],
+      update: (t) => {
+        worker.rightArm.rotation.x = -1.25 + Math.sin(t * 2.4) * 0.14;
+        (clearZone.material as THREE.MeshBasicMaterial).opacity = 0.16 + Math.abs(Math.sin(t * 2.2)) * 0.2;
+      },
+    };
+  }
+
+  // Shisa Kanko 06: Melintasi jalur kendaraan dengan kondisi aman
+  private createSk06CrossLane(): RuleRig {
+    const root = new THREE.Group();
+    const lane = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.8, 18),
+      new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.88 })
+    );
+    lane.rotation.x = -Math.PI / 2;
+    lane.position.set(1.8, 0.015, 0);
+    root.add(lane);
+
+    // Zebra crossing stripes
+    const whiteMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0 });
+    for (let x = 0.3; x <= 3.3; x += 0.65) {
+      const zBar = new THREE.Mesh(new THREE.PlaneGeometry(0.36, 1.6), whiteMat);
+      zBar.rotation.x = -Math.PI / 2;
+      zBar.position.set(x, 0.028, 0.5);
+      root.add(zBar);
+    }
+
+    // Green clear-sightline scanning bar along vehicle lane
+    const scanLine = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.2, 0.4),
+      new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.55 })
+    );
+    scanLine.rotation.x = -Math.PI / 2;
+    scanLine.position.set(1.8, 0.032, -2);
+    root.add(scanLine);
+
+    const worker = buildWorkerModel(this.helmetLogoTex, true);
+    worker.group.position.set(-0.5, 0, 0.5);
+    worker.group.rotation.y = Math.PI / 2;
+    root.add(worker.group);
+
+    const lbl = createLabelSprite('JALUR DEPAN AMAN', '#16a34a', '#ffffff', 320, 56);
+    lbl.position.set(1.8, 2.35, 0.5);
+    root.add(lbl);
+
+    return {
+      root,
+      camPos: [-2.2, 3.4, 8.2],
+      lookAt: [-0.9, 0.9, 0.2],
+      update: (t) => {
+        // Scanning green bar shows clear traffic lane
+        scanLine.position.z = -3.8 + ((t * 2.2) % 7.6);
+        // Worker looks left-right before stepping forward
+        worker.head.rotation.y = Math.sin(t * 1.8) * 0.55;
+        worker.rightArm.rotation.x = -1.55 + Math.sin(t * 2.6) * 0.1;
+      },
+    };
+  }
+
+  // Shisa Kanko 07: Tidak ada crane atau beban gantung di atas area inspeksi
+  private createSk07NoOverheadLoad(): RuleRig {
+    const root = new THREE.Group();
+    const beamMat = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.38, metalness: 0.65 });
+    const railMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.45, metalness: 0.72 });
+
+    // Overhead crane rails running high across warehouse
+    for (const rx of [-2, 6]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, 14), railMat);
+      rail.position.set(rx, 5.2, -0.5);
+      root.add(rail);
+    }
+
+    // Crane bridge parked far back (NOT above inspector!)
+    const bridge = new THREE.Group();
+    const girder = new THREE.Mesh(new THREE.BoxGeometry(8.5, 0.38, 0.48), beamMat);
+    girder.position.set(2, 5.05, 0);
+    bridge.add(girder);
+    const cable = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.03, 0.03, 1.3, 8),
+      new THREE.MeshStandardMaterial({ color: 0x94a3b8 })
+    );
+    cable.position.set(3.4, 4.3, 0);
+    bridge.add(cable);
+    bridge.position.z = -5.5;
+    root.add(bridge);
+
+    // Emerald clear sky-cone directly above worker inspection zone
+    const clearCone = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.5, 1.5, 4.8, 32, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.13, side: THREE.DoubleSide, depthWrite: false })
+    );
+    clearCone.position.set(1.2, 2.4, 0.6);
+    root.add(clearCone);
+
+    const safeDisc = buildDangerDisc(1.5, 0x22c55e, 0.2);
+    safeDisc.position.set(1.2, 0.025, 0.6);
+    root.add(safeDisc);
+
+    const worker = buildWorkerModel(this.helmetLogoTex, true);
+    worker.group.position.set(1.2, 0, 0.6);
+    worker.group.rotation.y = 0.25;
+    root.add(worker.group);
+
+    const lbl = createLabelSprite('ATAS BEBAS BEBAN!', '#16a34a', '#ffffff', 320, 56);
+    lbl.position.set(1.2, 3.8, 0.6);
+    root.add(lbl);
+
+    return {
+      root,
+      camPos: [-1.8, 2.8, 8.8],
+      lookAt: [-0.8, 2.1, -0.2],
+      update: (t) => {
+        // Pointing skyward confirming zero hanging load overhead
+        worker.rightArm.rotation.x = -2.65 + Math.sin(t * 2.5) * 0.12;
+        worker.head.rotation.x = -0.45;
+        bridge.position.z = -5.2 + Math.sin(t * 0.5) * 0.6;
+        (clearCone.material as THREE.MeshBasicMaterial).opacity = 0.09 + Math.abs(Math.sin(t * 2.2)) * 0.1;
+      },
+    };
+  }
+
+  // Shisa Kanko 08: Petugas pemberi aba-aba crane telah siap
+  private createSk08SignalmanReady(): RuleRig {
+    const root = new THREE.Group();
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.45, metalness: 0.72 });
+    for (let row = 0; row < 2; row++) {
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.34, 1.4), steelMat);
+      slab.position.set(1.7, 0.17 + row * 0.38, -2.0);
+      slab.castShadow = true;
+      root.add(slab);
+    }
+
+    // Signalman/rigger standing visibly waving glowing orange batons
+    const rigger = buildWorkerModel(this.helmetLogoTex, true);
+    rigger.group.position.set(2.3, 0, 0.3);
+    rigger.group.rotation.y = -0.5;
+    root.add(rigger.group);
+
+    const batonMat = new THREE.MeshStandardMaterial({
+      color: 0xf97316,
+      emissive: 0xf97316,
+      emissiveIntensity: 1.8,
+    });
+    const batonR = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.48, 12), batonMat);
+    batonR.position.set(0, -0.7, 0);
+    rigger.rightArm.add(batonR);
+    const batonL = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.48, 12), batonMat);
+    batonL.position.set(0, -0.7, 0);
+    rigger.leftArm.add(batonL);
+
+    const riggerRing = buildDangerRing(0.85, 0x22c55e);
+    riggerRing.position.set(2.3, 0.03, 0.3);
+    root.add(riggerRing);
+
+    // Inspector pointing to signalman confirming readiness
+    const inspector = buildWorkerModel(this.helmetLogoTex, true);
+    inspector.group.position.set(-0.3, 0, 1.4);
+    inspector.group.rotation.y = 1.2;
+    root.add(inspector.group);
+
+    const lbl = createLabelSprite('PEMBERI ABA-ABA SIAP!', '#16a34a', '#ffffff', 350, 56);
+    lbl.position.set(2.1, 2.55, 0.3);
+    root.add(lbl);
+
+    return {
+      root,
+      camPos: [-2.0, 3.0, 7.8],
+      lookAt: [-0.85, 1.05, 0],
+      update: (t) => {
+        rigger.rightArm.rotation.z = 2.3 + Math.sin(t * 5.0) * 0.38;
+        rigger.leftArm.rotation.z = -2.3 - Math.sin(t * 5.0) * 0.38;
+        inspector.rightArm.rotation.x = -1.6 + Math.sin(t * 2.5) * 0.1;
+      },
+    };
+  }
+
+  // Shisa Kanko 09: Personel wajib menjaga jarak 3 meter dari area pengerindaan
+  private createSk09Grinding3m(): RuleRig {
+    const root = new THREE.Group();
+    const table = new THREE.Mesh(
+      new THREE.BoxGeometry(2.2, 0.85, 1.3),
+      new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.45, metalness: 0.72 })
+    );
+    table.position.set(2.7, 0.425, -0.3);
+    table.castShadow = true;
+    root.add(table);
+
+    // Animated grinding sparks flying off billet
+    const sparkCount = 24;
+    const sparks: Array<{ mesh: THREE.Mesh; speed: number; angle: number; phase: number }> = [];
+    const sparkMat = new THREE.MeshBasicMaterial({ color: 0xfde047 });
+    for (let i = 0; i < sparkCount; i++) {
+      const m = new THREE.Mesh(new THREE.SphereGeometry(0.045, 6, 6), sparkMat);
+      root.add(m);
+      sparks.push({
+        mesh: m,
+        speed: 1.8 + Math.random() * 2.4,
+        angle: (Math.random() - 0.5) * 0.9,
+        phase: Math.random(),
+      });
+    }
+
+    // 3m safe distance floor bar & stanchion cones
+    const distLine = new THREE.Mesh(
+      new THREE.BoxGeometry(2.9, 0.06, 0.2),
+      new THREE.MeshBasicMaterial({ color: 0x22c55e })
+    );
+    distLine.position.set(0.6, 0.04, 0.5);
+    root.add(distLine);
+
+    const safeZone = buildDangerDisc(0.95, 0x22c55e, 0.22);
+    safeZone.position.set(-0.9, 0.025, 0.5);
+    root.add(safeZone);
+
+    const worker = buildWorkerModel(this.helmetLogoTex, true);
+    worker.group.position.set(-0.9, 0, 0.5);
+    worker.group.rotation.y = Math.PI / 2 - 0.1;
+    root.add(worker.group);
+
+    const lbl = createLabelSprite('JARAK 3M GRINDING AMAN', '#16a34a', '#ffffff', 360, 56);
+    lbl.position.set(1.2, 2.35, -0.1);
+    root.add(lbl);
+
+    return {
+      root,
+      camPos: [-2.2, 3.0, 8.2],
+      lookAt: [-0.8, 1.0, 0],
+      update: (t) => {
+        for (const s of sparks) {
+          const p = (t * 1.45 + s.phase) % 1;
+          s.mesh.position.set(
+            2.1 - p * s.speed * 0.72,
+            1.02 + Math.sin(p * Math.PI) * 0.55 - p * 0.4,
+            -0.3 + Math.sin(s.angle) * p * 1.6
+          );
+          s.mesh.scale.setScalar(1 - p * 0.75);
+        }
+        worker.rightArm.rotation.x = -1.6 + Math.sin(t * 2.6) * 0.12;
       },
     };
   }
