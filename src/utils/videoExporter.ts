@@ -253,7 +253,9 @@ export async function exportVideo({
 
   // Paint initial frame before starting recorder
   const firstBg =
-    use3DVisuals && engine3d?.hasScene(scenes[0].id) ? engine3d.render(scenes[0].id, 0) : null;
+    use3DVisuals && engine3d?.hasScene(scenes[0].id)
+      ? engine3d.render(scenes[0].id, 0, decodedBuffers[scenes[0].id] ? 0.6 : 0, sceneDurations[0])
+      : null;
   renderVideoFrame({
     ctx,
     scene: scenes[0],
@@ -339,9 +341,12 @@ export async function exportVideo({
         acc += sceneDurations[i];
       }
 
+      const simAudioLevel = decodedBuffers[scenes[idx].id]
+        ? 0.55 + Math.sin(elapsedSec * 7.5) * 0.28
+        : 0;
       const bg3d =
         use3DVisuals && engine3d?.hasScene(scenes[idx].id)
-          ? engine3d.render(scenes[idx].id, localTime)
+          ? engine3d.render(scenes[idx].id, localTime, simAudioLevel, sceneDurations[idx])
           : null;
 
       renderVideoFrame({
@@ -365,7 +370,11 @@ export async function exportVideo({
         percent: Math.min(recordMaxPct, Math.max(1, Math.round((elapsedSec / totalDurationSec) * recordMaxPct))),
         currentSceneIndex: idx,
         totalScenes: scenes.length,
-        label: `Merekam ${scenes[idx].kind === 'rule' ? `Larangan ${scenes[idx].indexLabel}` : scenes[idx].title}`,
+        label: `Merekam ${
+          scenes[idx].kind === 'rule'
+            ? `${program === 'shisa-kanko' ? 'Shisa Kanko' : 'Larangan'} ${scenes[idx].indexLabel}`
+            : scenes[idx].title
+        }`,
       });
 
       if (!fromInterval) {

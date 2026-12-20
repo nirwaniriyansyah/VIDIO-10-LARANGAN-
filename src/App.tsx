@@ -39,8 +39,10 @@ import {
   CANVAS_HEIGHT,
   CANVAS_WIDTH,
   type LoadedMedia,
+  getActiveSubtitleCueIndex,
   preloadStudioMedia,
   renderVideoFrame,
+  resolveTimedCues,
 } from './utils/canvasRenderer';
 import { GP3DSceneEngine } from './utils/scene3dEngine';
 import { type ExportFormat, type ExportProgress, exportVideo } from './utils/videoExporter';
@@ -89,7 +91,15 @@ function loadInitialShisaScenes(): SceneItem[] {
       if (Array.isArray(parsed) && parsed.length > 0) {
         return parsed.map((s) => {
           const def = SHISA_KANKO_SCENES.find((d) => d.id === s.id);
-          return def ? { ...s, defaultDurationSec: def.defaultDurationSec } : s;
+          return def
+            ? {
+                ...s,
+                defaultDurationSec: def.defaultDurationSec,
+                bgImageUrl: def.bgImageUrl,
+                textSide: def.textSide,
+                narrationCues: s.narration === def.narration ? def.narrationCues : undefined,
+              }
+            : s;
         });
       }
     }
@@ -135,7 +145,7 @@ export default function App() {
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
-  const [use3DVisuals, setUse3DVisuals] = useState(true);
+  const [use3DVisuals, setUse3DVisuals] = useState(false);
   const [has3DEngine, setHas3DEngine] = useState(false);
   const [sceneTimeSec, setSceneTimeSec] = useState(0);
   const [isAdaptModalOpen, setIsAdaptModalOpen] = useState(false);
@@ -152,7 +162,7 @@ export default function App() {
   const [exportedVideo, setExportedVideo] = useState<ExportedVideoMeta | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
 
-  const [media, setMedia] = useState<LoadedMedia>({ poses: {}, logo: null });
+  const [media, setMedia] = useState<LoadedMedia>({ poses: {}, logo: null, sceneBgs: {} });
   const [mediaLoaded, setMediaLoaded] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -212,10 +222,13 @@ export default function App() {
     }
   }, [laranganScenes, shisaScenes, selectedVoice, showSubtitles]);
 
-  // Preload mascot imagery & logo
+  // Preload mascot imagery, logo, and all 11 detailed Shisa Kanko scene visuals
   useEffect(() => {
     let mounted = true;
-    preloadStudioMedia().then((loaded) => {
+    const bgUrls = SHISA_KANKO_SCENES.map((s) => s.bgImageUrl).filter(
+      (u): u is string => Boolean(u)
+    );
+    preloadStudioMedia(bgUrls).then((loaded) => {
       if (mounted) {
         setMedia(loaded);
         setMediaLoaded(true);
@@ -315,10 +328,13 @@ export default function App() {
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
+      const audioLevel = playing && activeClip && !isMuted
+        ? 0.58 + Math.sin(timeSec * 8.4) * 0.28
+        : 0;
       const engine = engine3dRef.current;
       const bg3d =
         use3DVisuals && engine && engine.hasScene(activeScene.id)
-          ? engine.render(activeScene.id, ambient3dTimeSec)
+          ? engine.render(activeScene.id, ambient3dTimeSec, audioLevel, activeDurationSec)
           : null;
 
       renderVideoFrame({
@@ -332,7 +348,7 @@ export default function App() {
         isPlaying: playing,
         hasAudio: Boolean(activeClip),
         showSubtitles,
-        audioLevel: playing && activeClip && !isMuted ? 0.55 + Math.sin(timeSec * 8) * 0.25 : 0,
+        audioLevel,
         backgroundCanvas: bg3d,
         program,
       });
@@ -625,7 +641,11 @@ export default function App() {
         setBatchProgress({
           done: i,
           total: queue.length,
-          currentLabel: `Membuat suara: ${scene.kind === 'rule' ? `Larangan ${scene.indexLabel}` : scene.title}`,
+          currentLabel: `Membuat suara: ${
+            scene.kind === 'rule'
+              ? `${program === 'shisa-kanko' ? 'Shisa Kanko' : 'Larangan'} ${scene.indexLabel}`
+              : scene.title
+          }`,
         });
         await generateAudioForScene(scene, selectedVoice, controller.signal);
         setBatchProgress({
@@ -781,6 +801,7 @@ export default function App() {
       audioEl.dataset.clipUrl = '';
     }
     setProgram(nextProgram);
+    setUse3DVisuals(nextProgram === 'larangan');
     const targetList = nextProgram === 'shisa-kanko' ? shisaScenes : laranganScenes;
     setActiveSceneId(targetList[0]?.id ?? (nextProgram === 'shisa-kanko' ? 'sk-intro' : 'intro'));
     setSceneTimeSec(0);
@@ -1082,13 +1103,19 @@ export default function App() {
                         className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                           use3DVisuals
                             ? 'bg-teal-500/15 text-teal-300'
-                            : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                            : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                         }`}
-                        aria-label="Aktifkan atau matikan visualisasi 3D bergerak"
+                        aria-label="Ganti mode tampilan visual adegan"
                       >
                         <Box className="h-4 w-4" />
                         <span className="hidden sm:inline">
-                          {use3DVisuals ? '3D Bergerak' : 'Karakter'}
+                          {activeScene.bgImageUrl
+                            ? use3DVisuals
+                              ? 'Simulasi 3D'
+                              : 'Visual Modern'
+                            : use3DVisuals
+                              ? '3D Bergerak'
+                              : 'Karakter'}
                         </span>
                       </button>
                     )}
@@ -1119,21 +1146,72 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Active scene narration card directly below video */}
+              {/* Active scene narration & live bilingual dialog card directly below video */}
               <div className="rounded-xl border border-slate-800 bg-[#0E151D] p-5">
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-semibold text-teal-400">
-                      Naskah Narasi · {activeScene.kind === 'rule' ? `Larangan ${activeScene.indexLabel}` : activeScene.kicker}
+                      Subtitle Narator &amp; Dialog Bahasa ·{' '}
+                      {activeScene.kind === 'rule'
+                        ? `${program === 'shisa-kanko' ? 'Shisa Kanko' : 'Larangan'} ${activeScene.indexLabel}`
+                        : activeScene.kicker}
                     </p>
-                    <p className="mt-2 text-sm leading-relaxed text-slate-200">
-                      {activeScene.narration}
-                    </p>
-                    {(activeScene.zhSubtitle || activeScene.zhText) && (
-                      <p className="mt-2 text-xs text-teal-300/90">
-                        {activeScene.zhSubtitle || activeScene.zhText}
-                      </p>
-                    )}
+
+                    {(() => {
+                      const cues = resolveTimedCues(activeScene);
+                      const sceneProgress = Math.max(
+                        0,
+                        Math.min(1, sceneTimeSec / Math.max(2, activeDurationSec))
+                      );
+                      const currentCueIdx = getActiveSubtitleCueIndex(cues, sceneProgress);
+                      return (
+                        <div className="mt-3 space-y-2">
+                          {cues.map((cue, idx) => {
+                            const isActiveCue = idx === currentCueIdx;
+                            return (
+                              <button
+                                key={`${activeScene.id}-cue-${idx}`}
+                                type="button"
+                                onClick={() => {
+                                  const targetLocal = Math.max(
+                                    0,
+                                    Math.min(activeDurationSec, cue.startRatio * activeDurationSec)
+                                  );
+                                  const audioEl = previewAudioRef.current;
+                                  if (audioEl && activeClip) {
+                                    audioEl.currentTime = targetLocal;
+                                  }
+                                  setSceneTimeSec(targetLocal);
+                                  sceneTimeRef.current = targetLocal;
+                                }}
+                                className={`block w-full rounded-lg border px-3 py-2 text-left transition-colors ${
+                                  isActiveCue
+                                    ? 'border-emerald-400/50 bg-emerald-500/10'
+                                    : 'border-transparent bg-slate-900/40 hover:border-slate-700/80 hover:bg-slate-800/40'
+                                }`}
+                              >
+                                <p
+                                  className={`text-sm leading-relaxed ${
+                                    isActiveCue ? 'font-semibold text-white' : 'text-slate-300'
+                                  }`}
+                                >
+                                  {cue.id}
+                                </p>
+                                {cue.zh && (
+                                  <p
+                                    className={`mt-0.5 text-xs ${
+                                      isActiveCue ? 'text-emerald-300' : 'text-slate-400'
+                                    }`}
+                                  >
+                                    {cue.zh}
+                                  </p>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <div className="flex shrink-0 items-center gap-2">

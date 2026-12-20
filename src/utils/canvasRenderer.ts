@@ -7,9 +7,10 @@ export const CANVAS_HEIGHT = 720;
 export interface LoadedMedia {
   poses: Partial<Record<PoseKey, HTMLImageElement>>;
   logo: HTMLImageElement | null;
+  sceneBgs: Record<string, HTMLImageElement>;
 }
 
-export async function preloadStudioMedia(): Promise<LoadedMedia> {
+export async function preloadStudioMedia(extraBgUrls: string[] = []): Promise<LoadedMedia> {
   const loadImg = (url: string): Promise<HTMLImageElement | null> =>
     new Promise((resolve) => {
       const img = new Image();
@@ -19,19 +20,32 @@ export async function preloadStudioMedia(): Promise<LoadedMedia> {
       img.src = url;
     });
 
-  const poseEntries = await Promise.all(
-    (Object.keys(POSE_ASSETS) as PoseKey[]).map(async (key) => {
-      const img = await loadImg(POSE_ASSETS[key].imageUrl);
-      return [key, img] as const;
-    })
-  );
+  const uniqueBgUrls = Array.from(new Set(extraBgUrls.filter(Boolean)));
+  const [poseEntries, bgEntries, logo] = await Promise.all([
+    Promise.all(
+      (Object.keys(POSE_ASSETS) as PoseKey[]).map(async (key) => {
+        const img = await loadImg(POSE_ASSETS[key].imageUrl);
+        return [key, img] as const;
+      })
+    ),
+    Promise.all(
+      uniqueBgUrls.map(async (url) => {
+        const img = await loadImg(url);
+        return [url, img] as const;
+      })
+    ),
+    loadImg(COMPANY_LOGO_URL),
+  ]);
 
-  const logo = await loadImg(COMPANY_LOGO_URL);
   const poses: Partial<Record<PoseKey, HTMLImageElement>> = {};
   for (const [k, img] of poseEntries) {
     if (img) poses[k] = img;
   }
-  return { poses, logo };
+  const sceneBgs: Record<string, HTMLImageElement> = {};
+  for (const [url, img] of bgEntries) {
+    if (img) sceneBgs[url] = img;
+  }
+  return { poses, logo, sceneBgs };
 }
 
 function easeOutCubic(t: number): number {
@@ -349,6 +363,57 @@ function drawVectorIcon(
   ctx.restore();
 }
 
+export interface TimedSubtitleCue {
+  id: string;
+  zh: string;
+  startRatio: number;
+  endRatio: number;
+}
+
+export function resolveTimedCues(scene: SceneItem): TimedSubtitleCue[] {
+  const custom = scene.narrationCues;
+  let raw: Array<{ id: string; zh: string }> = [];
+
+  if (custom && custom.length > 0) {
+    const joinedCustom = custom.map((c) => c.id.trim()).join(' ').replace(/\s+/g, ' ');
+    const normNarration = scene.narration.trim().replace(/\s+/g, ' ');
+    if (joinedCustom === normNarration) {
+      raw = custom;
+    }
+  }
+
+  if (raw.length === 0) {
+    const sentences = scene.narration
+      .split(/(?<=[.!?])\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const fallbackZh = (scene.zhSubtitle || scene.zhText || '').trim();
+    if (sentences.length > 0) {
+      raw = sentences.map((s) => ({ id: s, zh: fallbackZh }));
+    } else if (scene.subtitle.trim() || fallbackZh) {
+      raw = [{ id: scene.subtitle.trim(), zh: fallbackZh }];
+    }
+  }
+
+  const weights = raw.map((c) => Math.max(12, c.id.length + 10));
+  const totalWeight = weights.reduce((acc, w) => acc + w, 0) || 1;
+  let cursor = 0;
+  return raw.map((c, idx) => {
+    const span = weights[idx] / totalWeight;
+    const startRatio = cursor;
+    const endRatio = idx === raw.length - 1 ? 1 : cursor + span;
+    cursor = endRatio;
+    return { ...c, startRatio, endRatio };
+  });
+}
+
+export function getActiveSubtitleCueIndex(cues: TimedSubtitleCue[], progress: number): number {
+  if (cues.length <= 1) return 0;
+  const p = Math.max(0, Math.min(0.9999, progress));
+  const idx = cues.findIndex((c) => p >= c.startRatio && p < c.endRatio);
+  return idx >= 0 ? idx : cues.length - 1;
+}
+
 export interface RenderFrameParams {
   ctx: CanvasRenderingContext2D;
   scene: SceneItem;
@@ -388,23 +453,29 @@ export function renderVideoFrame({
   const enterDelayed = easeOutCubic(Math.min(1, Math.max(0, (sceneTimeSec - 0.12) / 0.65)));
   const enterBadge = easeOutCubic(Math.min(1, Math.max(0, (sceneTimeSec - 0.05) / 0.55)));
   const pose = POSE_ASSETS[scene.pose];
-  const img = media.poses[scene.pose];
+  const customBg = scene.bgImageUrl ? media.sceneBgs[scene.bgImageUrl] : undefined;
+  const img = customBg ?? media.poses[scene.pose];
   const use3d = Boolean(backgroundCanvas);
-  const textSide: 'left' | 'right' = use3d ? 'left' : pose.textSide;
+  const hasCustomBg = Boolean(!use3d && customBg);
+  const textSide: 'left' | 'right' = use3d
+    ? 'left'
+    : scene.textSide ?? (hasCustomBg ? 'left' : pose.textSide);
 
   ctx.clearRect(0, 0, W, H);
 
-  // 1. Live moving 3D canvas OR mascot illustration with subtle Ken Burns drift
+  // 1. Live 3D canvas OR ultra-crisp modern corporate scene with subtle cinema Ken Burns drift
   if (backgroundCanvas) {
     ctx.drawImage(backgroundCanvas, 0, 0, W, H);
   } else if (img) {
-    const zoom = 1.0 + progress * 0.055;
+    const smoothP = progress * progress * (3 - 2 * progress);
+    const zoom = 1.0 + smoothP * (hasCustomBg ? 0.055 : 0.05);
     const driftDir = textSide === 'left' ? -1 : 1;
-    const panX = driftDir * progress * 14;
+    const panX = driftDir * smoothP * (hasCustomBg ? 14 : 12);
+    const panY = hasCustomBg ? -smoothP * 6 : 0;
     const drawW = W * zoom;
     const drawH = H * zoom;
     const dx = (W - drawW) / 2 + panX;
-    const dy = (H - drawH) / 2;
+    const dy = (H - drawH) / 2 + panY;
     ctx.drawImage(img, dx, dy, drawW, drawH);
   } else {
     const fallbackGrad = ctx.createLinearGradient(0, 0, W, H);
@@ -414,18 +485,37 @@ export function renderVideoFrame({
     ctx.fillRect(0, 0, W, H);
   }
 
-  // 2. Measured directional scrim for high-contrast text legibility (4.5:1+)
+  // 2. Measured directional scrim keeping bright daylight scenes vivid while guaranteeing readable text
+  const isBright3d = use3d && program === 'shisa-kanko';
   if (textSide === 'left') {
-    const scrim = ctx.createLinearGradient(0, 0, W * (use3d ? 0.58 : 0.72), 0);
-    scrim.addColorStop(0, use3d ? 'rgba(9, 14, 22, 0.88)' : 'rgba(9, 14, 22, 0.90)');
-    scrim.addColorStop(0.62, use3d ? 'rgba(9, 14, 22, 0.62)' : 'rgba(9, 14, 22, 0.72)');
+    const scrim = ctx.createLinearGradient(0, 0, W * (isBright3d ? 0.54 : use3d ? 0.58 : hasCustomBg ? 0.56 : 0.72), 0);
+    scrim.addColorStop(
+      0,
+      isBright3d
+        ? 'rgba(9, 14, 22, 0.76)'
+        : hasCustomBg
+          ? 'rgba(9, 14, 22, 0.78)'
+          : use3d
+            ? 'rgba(9, 14, 22, 0.88)'
+            : 'rgba(9, 14, 22, 0.90)'
+    );
+    scrim.addColorStop(
+      0.62,
+      isBright3d
+        ? 'rgba(9, 14, 22, 0.36)'
+        : hasCustomBg
+          ? 'rgba(9, 14, 22, 0.44)'
+          : use3d
+            ? 'rgba(9, 14, 22, 0.62)'
+            : 'rgba(9, 14, 22, 0.72)'
+    );
     scrim.addColorStop(1, 'rgba(9, 14, 22, 0.0)');
     ctx.fillStyle = scrim;
     ctx.fillRect(0, 0, W, H);
   } else {
-    const scrim = ctx.createLinearGradient(W, 0, W * 0.28, 0);
-    scrim.addColorStop(0, 'rgba(9, 14, 22, 0.92)');
-    scrim.addColorStop(0.58, 'rgba(9, 14, 22, 0.74)');
+    const scrim = ctx.createLinearGradient(W, 0, W * (hasCustomBg ? 0.42 : 0.28), 0);
+    scrim.addColorStop(0, hasCustomBg ? 'rgba(9, 14, 22, 0.82)' : 'rgba(9, 14, 22, 0.92)');
+    scrim.addColorStop(0.58, hasCustomBg ? 'rgba(9, 14, 22, 0.48)' : 'rgba(9, 14, 22, 0.74)');
     scrim.addColorStop(1, 'rgba(9, 14, 22, 0.0)');
     ctx.fillStyle = scrim;
     ctx.fillRect(0, 0, W, H);
@@ -439,8 +529,8 @@ export function renderVideoFrame({
   ctx.fillStyle = bottomScrim;
   ctx.fillRect(0, H - 175, W, 175);
 
-  // 3. Multi-scene progress rail across very top
-  const railH = 5;
+  // 3. Sleek multi-scene progress rail across very top
+  const railH = 4;
   const gap = 3;
   const segW = (W - gap * (totalScenes - 1)) / totalScenes;
   for (let i = 0; i < totalScenes; i++) {
@@ -462,8 +552,8 @@ export function renderVideoFrame({
   }
 
   // 4. Company header lockup (clean small white badge with attached PT TTRI logo)
-  const textX = textSide === 'left' ? 58 : 540;
-  const maxTextW = use3d ? 548 : 668;
+  const textX = textSide === 'left' ? 58 : hasCustomBg ? 640 : 540;
+  const maxTextW = hasCustomBg ? (textSide === 'left' ? 548 : 580) : use3d ? 548 : 668;
 
   ctx.save();
   drawRoundedRect(ctx, textX, 38, 42, 42, 10);
@@ -597,12 +687,17 @@ export function renderVideoFrame({
     ctx.fillRect(textX, contentTopY + 26, 72 * enterBadge, 4);
   }
 
-  // Headline
+  // Headline (crisp soft shadow ensures effortless readability over bright daylight steel bays)
   const titleY = scene.kind === 'rule' ? contentTopY + 132 : contentTopY + 92;
   ctx.fillStyle = '#FFFFFF';
   const titleFontSize = scene.kind === 'rule' ? 46 : 54;
   ctx.font = `800 ${titleFontSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
   const titleLines = wrapText(ctx, scene.title, maxTextW).slice(0, 3);
+  if (hasCustomBg) {
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+    ctx.shadowBlur = 14;
+    ctx.shadowOffsetY = 2;
+  }
   titleLines.forEach((line, idx) => {
     ctx.fillText(line, textX, titleY + idx * (titleFontSize + 10));
   });
@@ -644,65 +739,95 @@ export function renderVideoFrame({
     });
   }
 
-  if (scene.kind === 'closing') {
-    const tagY = afterTitleY + plateH + 24;
+  if (isShisa && scene.kind === 'rule') {
+    const stepY = afterTitleY + plateH + 30;
+    const activeStep = progress < 0.34 ? 0 : progress < 0.68 ? 1 : 2;
+    const steps = ['01  LIHAT', '02  TUNJUK', '03  UCAPKAN'];
+    let curX = textX;
+    ctx.font = '700 13px "JetBrains Mono", monospace';
+    ctx.textBaseline = 'middle';
+    steps.forEach((label, idx) => {
+      const isAct = idx === activeStep;
+      const isDone = idx < activeStep;
+      ctx.fillStyle = isAct ? '#34D399' : isDone ? '#E2E8F0' : 'rgba(226, 232, 240, 0.45)';
+      ctx.fillText(label, curX, stepY);
+      const w = ctx.measureText(label).width;
+      if (isAct) {
+        ctx.fillStyle = '#34D399';
+        ctx.fillRect(curX, stepY + 12, w, 2.5);
+      }
+      curX += w;
+      if (idx < steps.length - 1) {
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.35)';
+        ctx.fillText('  →  ', curX, stepY);
+        curX += ctx.measureText('  →  ').width;
+      }
+    });
+  } else if (scene.kind === 'closing') {
+    const tagY = afterTitleY + plateH + 26;
     ctx.fillStyle = '#4ADE80';
     ctx.font = '700 16px "Plus Jakarta Sans", system-ui, sans-serif';
     ctx.fillText('Zero Accident  ·  Zero Defect  ·  Quality Management PT TTRI', textX, tagY);
   }
   ctx.restore();
 
-  // 7. Synchronized dual-language bottom subtitle bar (Bahasa Indonesia + 中文)
-  if (showSubtitles && (scene.subtitle.trim() || scene.zhSubtitle?.trim() || scene.zhText?.trim())) {
-    ctx.save();
-    const subMaxW = W - 150;
-    const idSubText = scene.subtitle.trim();
-    const zhSubText = (scene.zhSubtitle || scene.zhText || '').trim();
+  // 7. Synchronized live narrator subtitle bar (Bahasa Indonesia spoken text + 中文 dialog)
+  if (showSubtitles) {
+    const cues = resolveTimedCues(scene);
+    const cueIdx = getActiveSubtitleCueIndex(cues, progress);
+    const activeCue = cues[cueIdx];
+    const idSubText = activeCue?.id?.trim() || scene.subtitle.trim();
+    const zhSubText = activeCue?.zh?.trim() || (scene.zhSubtitle || scene.zhText || '').trim();
 
-    ctx.font = '600 20px "DM Sans", system-ui, sans-serif';
-    const idLines = idSubText ? wrapText(ctx, idSubText, subMaxW).slice(0, 2) : [];
-    const maxIdW = idLines.length > 0 ? Math.max(...idLines.map((l) => ctx.measureText(l).width)) : 0;
+    if (idSubText || zhSubText) {
+      ctx.save();
+      const subMaxW = W - 140;
 
-    ctx.font = '500 17px "DM Sans", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif';
-    const zhLines = zhSubText ? wrapText(ctx, zhSubText, subMaxW).slice(0, 2) : [];
-    const maxZhW = zhLines.length > 0 ? Math.max(...zhLines.map((l) => ctx.measureText(l).width)) : 0;
+      ctx.font = '600 19px "DM Sans", system-ui, sans-serif';
+      const idLines = idSubText ? wrapText(ctx, idSubText, subMaxW).slice(0, 2) : [];
+      const maxIdW = idLines.length > 0 ? Math.max(...idLines.map((l) => ctx.measureText(l).width)) : 0;
 
-    const idBlockH = idLines.length * 26;
-    const gapBetween = idLines.length > 0 && zhLines.length > 0 ? 6 : 0;
-    const zhBlockH = zhLines.length * 23;
-    const boxW = Math.min(subMaxW + 52, Math.max(maxIdW, maxZhW) + 56);
-    const boxH = idBlockH + gapBetween + zhBlockH + 22;
-    const boxX = (W - boxW) / 2;
-    const boxY = H - boxH - 22;
+      ctx.font = '500 16px "DM Sans", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif';
+      const zhLines = zhSubText ? wrapText(ctx, zhSubText, subMaxW).slice(0, 2) : [];
+      const maxZhW = zhLines.length > 0 ? Math.max(...zhLines.map((l) => ctx.measureText(l).width)) : 0;
 
-    drawRoundedRect(ctx, boxX, boxY, boxW, boxH, 10);
-    ctx.fillStyle = 'rgba(9, 14, 22, 0.88)';
-    ctx.fill();
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
-    ctx.stroke();
+      const idBlockH = idLines.length * 25;
+      const gapBetween = idLines.length > 0 && zhLines.length > 0 ? 6 : 0;
+      const zhBlockH = zhLines.length * 22;
+      const boxW = Math.min(subMaxW + 56, Math.max(maxIdW, maxZhW) + 56);
+      const boxH = idBlockH + gapBetween + zhBlockH + 22;
+      const boxX = (W - boxW) / 2;
+      const boxY = H - boxH - 20;
 
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
+      drawRoundedRect(ctx, boxX, boxY, boxW, boxH, 10);
+      ctx.fillStyle = 'rgba(9, 14, 22, 0.88)';
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+      ctx.stroke();
 
-    let cursorY = boxY + 23;
-    if (idLines.length > 0) {
-      ctx.font = '600 20px "DM Sans", system-ui, sans-serif';
-      ctx.fillStyle = '#F8FAFC';
-      idLines.forEach((line, idx) => {
-        ctx.fillText(line, W / 2, cursorY + idx * 26);
-      });
-      cursorY += idBlockH + gapBetween - 2;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      let cursorY = boxY + 23;
+      if (idLines.length > 0) {
+        ctx.font = '600 19px "DM Sans", system-ui, sans-serif';
+        ctx.fillStyle = '#F8FAFC';
+        idLines.forEach((line, idx) => {
+          ctx.fillText(line, W / 2, cursorY + idx * 25);
+        });
+        cursorY += idBlockH + gapBetween - 2;
+      }
+
+      if (zhLines.length > 0) {
+        ctx.font = '500 16px "DM Sans", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif';
+        ctx.fillStyle = '#6EE7B7';
+        zhLines.forEach((line, idx) => {
+          ctx.fillText(line, W / 2, cursorY + idx * 22);
+        });
+      }
+      ctx.restore();
     }
-
-    if (zhLines.length > 0) {
-      ctx.font = '500 17px "DM Sans", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif';
-      ctx.fillStyle = '#99F6E4';
-      zhLines.forEach((line, idx) => {
-        ctx.fillText(line, W / 2, cursorY + idx * 23);
-      });
-    }
-    ctx.restore();
   }
 
   // Subtle scene transition fade at very start (first 0.35s) and very end (last 0.25s)

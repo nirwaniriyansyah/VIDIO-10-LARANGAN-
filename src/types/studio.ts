@@ -41,6 +41,11 @@ export interface PoseAsset {
   isDarkBg: boolean;
 }
 
+export interface NarrationCue {
+  id: string;
+  zh: string;
+}
+
 export interface SceneItem {
   id: string;
   indexLabel: string;
@@ -52,10 +57,13 @@ export interface SceneItem {
   subtitle: string;
   zhSubtitle?: string;
   narration: string;
+  narrationCues?: NarrationCue[];
   severity: Severity;
   pose: PoseKey;
   iconKey: IconKey;
   defaultDurationSec: number;
+  bgImageUrl?: string;
+  textSide?: 'left' | 'right';
 }
 
 export interface SceneAudioClip {

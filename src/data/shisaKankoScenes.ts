@@ -13,10 +13,29 @@ export const SHISA_KANKO_SCENES: SceneItem[] = [
     zhSubtitle: '欢迎观看印尼PT TTRI公司QM-GP检验科指差呼称（一看、二指、三确认）安全宣导。',
     narration:
       'Halo rekan-rekan Divisi Inspeksi QM-GP, Tsingjian Technology Research Indonesia! Sekarang kita masuk ke panduan Shisa Kanko di area stockpile dan gudang baja. Terapkan kebiasaan Lihat, Tunjuk, dan Ucapkan di setiap langkah kerja agar potensi bahaya dapat dicegah sejak dini. Ayo kita mulai dengan penuh semangat!',
+    narrationCues: [
+      {
+        id: 'Halo rekan-rekan Divisi Inspeksi QM-GP, Tsingjian Technology Research Indonesia!',
+        zh: '大家好！欢迎来到印尼PT TTRI公司QM-GP检验科！',
+      },
+      {
+        id: 'Sekarang kita masuk ke panduan Shisa Kanko di area stockpile dan gudang baja.',
+        zh: '现在我们进入堆场及钢材仓库区域的指差呼称安全指南。',
+      },
+      {
+        id: 'Terapkan kebiasaan Lihat, Tunjuk, dan Ucapkan di setiap langkah kerja agar potensi bahaya dapat dicegah sejak dini.',
+        zh: '请在每一步作业中养成“一看、二指、三口呼”的习惯，提前预防潜在危险。',
+      },
+      {
+        id: 'Ayo kita mulai dengan penuh semangat!',
+        zh: '让我们满怀热情开始吧！',
+      },
+    ],
     severity: 'info',
     pose: 'intro',
     iconKey: 'shield',
     defaultDurationSec: 19.94,
+    bgImageUrl: '/src/assets/images/sk_intro_clean_1797749957354.jpg',
   },
   {
     id: 'sk-01',
@@ -30,10 +49,25 @@ export const SHISA_KANKO_SCENES: SceneItem[] = [
     zhSubtitle: '一看二指三口呼：“钢坯堆垛未倾斜，安全！”',
     narration:
       'Shisa Kanko pertama Divisi Inspeksi QM-GP. Saat melakukan inspeksi, pastikan tumpukan billet di sekitar area inspeksi tersusun rapi, stabil, dan tidak dalam kondisi miring. Lihat, tunjuk, lalu ucapkan dengan lantang: Tumpukan billet tidak miring!',
+    narrationCues: [
+      {
+        id: 'Shisa Kanko pertama Divisi Inspeksi QM-GP.',
+        zh: 'QM-GP检验科指差呼称第一项。',
+      },
+      {
+        id: 'Saat melakukan inspeksi, pastikan tumpukan billet di sekitar area inspeksi tersusun rapi, stabil, dan tidak dalam kondisi miring.',
+        zh: '检验时，请确认检验区周围钢坯堆垛整齐、稳固且无倾斜现象。',
+      },
+      {
+        id: 'Lihat, tunjuk, lalu ucapkan dengan lantang: Tumpukan billet tidak miring!',
+        zh: '一看、二指并大声口呼：“钢坯堆垛未倾斜！”',
+      },
+    ],
     severity: 'waspada',
     pose: 'inspect',
     iconKey: 'layers',
     defaultDurationSec: 15.85,
+    bgImageUrl: '/src/assets/images/sk_01_stack_1797738059786.jpg',
   },
   {
     id: 'sk-02',
@@ -47,10 +81,25 @@ export const SHISA_KANKO_SCENES: SceneItem[] = [
     zhSubtitle: '一看二指三口呼：“与运行车辆保持安全距离，安全！”',
     narration:
       'Shisa Kanko kedua Divisi Inspeksi QM-GP. Saat melakukan inspeksi, pastikan Anda selalu menjaga jarak aman dari kendaraan yang sedang beroperasi maupun melintas. Berdiri di zona aman, tunjuk ke jalur kendaraan, dan ucapkan: Jaga jarak dari kendaraan, aman!',
+    narrationCues: [
+      {
+        id: 'Shisa Kanko kedua Divisi Inspeksi QM-GP.',
+        zh: 'QM-GP检验科指差呼称第二项。',
+      },
+      {
+        id: 'Saat melakukan inspeksi, pastikan Anda selalu menjaga jarak aman dari kendaraan yang sedang beroperasi maupun melintas.',
+        zh: '检验时，请务必与正在运行或通行的车辆保持安全距离。',
+      },
+      {
+        id: 'Berdiri di zona aman, tunjuk ke jalur kendaraan, dan ucapkan: Jaga jarak dari kendaraan, aman!',
+        zh: '站在安全区域内，指向车道并口呼：“与运行车辆保持安全距离，安全！”',
+      },
+    ],
     severity: 'waspada',
     pose: 'caution',
     iconKey: 'truck',
     defaultDurationSec: 16.57,
+    bgImageUrl: '/src/assets/images/sk_02_vehicle_1797738061699.jpg',
   },
   {
     id: 'sk-03',
@@ -64,10 +113,26 @@ export const SHISA_KANKO_SCENES: SceneItem[] = [
     zhSubtitle: '一看二指三口呼：“距龙门吊安全距离5米以上，安全！”',
     narration:
       'Shisa Kanko ketiga Divisi Inspeksi QM-GP. Saat melakukan inspeksi di area stockpile, pastikan menjaga jarak aman minimal lima meter dari gantry crane. Periksa posisi crane, tunjuk batas amannya, lalu ucapkan tegas: Jarak aman lima meter dari gantry crane, aman!',
+    narrationCues: [
+      {
+        id: 'Shisa Kanko ketiga Divisi Inspeksi QM-GP.',
+        zh: 'QM-GP检验科指差呼称第三项。',
+      },
+      {
+        id: 'Saat melakukan inspeksi di area stockpile, pastikan menjaga jarak aman minimal lima meter dari gantry crane.',
+        zh: '在堆场区域检验时，请确认与龙门吊保持至少5米的安全距离。',
+      },
+      {
+        id: 'Periksa posisi crane, tunjuk batas amannya, lalu ucapkan tegas: Jarak aman lima meter dari gantry crane, aman!',
+        zh: '观察龙门吊位置，指向安全界线并坚定口呼：“距龙门吊安全距离5米，安全！”',
+      },
+    ],
     severity: 'tinggi',
     pose: 'present',
     iconKey: 'ruler',
     defaultDurationSec: 17.21,
+    bgImageUrl: '/src/assets/images/sk_03_gantry_1797738061418.jpg',
+    textSide: 'right',
   },
   {
     id: 'sk-04',
@@ -81,10 +146,25 @@ export const SHISA_KANKO_SCENES: SceneItem[] = [
     zhSubtitle: '一看二指三口呼：“取样检验板坯摆放稳固安全，安全！”',
     narration:
       'Shisa Kanko keempat Divisi Inspeksi QM-GP. Saat mengambil sampel untuk inspeksi penuh, pastikan slab diletakkan pada posisi yang aman dan stabil di rak penyangga sebelum inspeksi dilakukan. Tunjuk slab tersebut dan ucapkan: Slab diletakkan dengan aman dan stabil sebelum inspeksi, aman!',
+    narrationCues: [
+      {
+        id: 'Shisa Kanko keempat Divisi Inspeksi QM-GP.',
+        zh: 'QM-GP检验科指差呼称第四项。',
+      },
+      {
+        id: 'Saat mengambil sampel untuk inspeksi penuh, pastikan slab diletakkan pada posisi yang aman dan stabil di rak penyangga sebelum inspeksi dilakukan.',
+        zh: '取样进行全检前，请确认板坯已安全稳固地放置在检验支架上。',
+      },
+      {
+        id: 'Tunjuk slab tersebut dan ucapkan: Slab diletakkan dengan aman dan stabil sebelum inspeksi, aman!',
+        zh: '指向板坯并口呼：“检验前板坯摆放稳固安全，安全！”',
+      },
+    ],
     severity: 'waspada',
     pose: 'inspect',
     iconKey: 'check',
     defaultDurationSec: 18.28,
+    bgImageUrl: '/src/assets/images/sk_04_rack_slab_v4_1797753159661.jpg',
   },
   {
     id: 'sk-05',
@@ -98,10 +178,25 @@ export const SHISA_KANKO_SCENES: SceneItem[] = [
     zhSubtitle: '一看二指三口呼：“检验架前方无钢坯遮挡，安全！”',
     narration:
       'Shisa Kanko kelima Divisi Inspeksi QM-GP. Pastikan tidak ada baja di depan rak inspeksi sebelum meletakkan baja baru ke rak inspeksi. Periksa area depan penyangga, tunjuk ruang kosongnya, lalu ucapkan: Slab di depan penyangga, aman!',
+    narrationCues: [
+      {
+        id: 'Shisa Kanko kelima Divisi Inspeksi QM-GP.',
+        zh: 'QM-GP检验科指差呼称第五项。',
+      },
+      {
+        id: 'Pastikan tidak ada baja di depan rak inspeksi sebelum meletakkan baja baru ke rak inspeksi.',
+        zh: '在向检验架放置新钢坯前，请确认架子前方没有任何钢材阻挡。',
+      },
+      {
+        id: 'Periksa area depan penyangga, tunjuk ruang kosongnya, lalu ucapkan: Slab di depan penyangga, aman!',
+        zh: '检查支架前方空地，指向安全区域并口呼：“支架前方无遮挡，安全！”',
+      },
+    ],
     severity: 'waspada',
     pose: 'present',
     iconKey: 'shield',
     defaultDurationSec: 15.26,
+    bgImageUrl: '/src/assets/images/sk_05_rack_clear_v4_1797753160780.jpg',
   },
   {
     id: 'sk-06',
@@ -115,10 +210,25 @@ export const SHISA_KANKO_SCENES: SceneItem[] = [
     zhSubtitle: '一看二指三口呼：“前方无车辆通行，确认安全！”',
     narration:
       'Shisa Kanko keenam Divisi Inspeksi QM-GP. Saat melintasi jalur kendaraan dari ruang istirahat menuju gudang baja, pastikan kondisi benar-benar aman dan tidak ada kendaraan yang melintas. Berhenti sejenak, lihat dan tunjuk ke depan, lalu ucapkan: Tidak ada kendaraan yang melintas di depan!',
+    narrationCues: [
+      {
+        id: 'Shisa Kanko keenam Divisi Inspeksi QM-GP.',
+        zh: 'QM-GP检验科指差呼称第六项。',
+      },
+      {
+        id: 'Saat melintasi jalur kendaraan dari ruang istirahat menuju gudang baja, pastikan kondisi benar-benar aman dan tidak ada kendaraan yang melintas.',
+        zh: '从休息室前往钢材仓库横穿车道时，请确认现场完全安全且无车辆通行。',
+      },
+      {
+        id: 'Berhenti sejenak, lihat dan tunjuk ke depan, lalu ucapkan: Tidak ada kendaraan yang melintas di depan!',
+        zh: '停步观察，指向前方并口呼：“前方无车辆通行！”',
+      },
+    ],
     severity: 'tinggi',
     pose: 'caution',
     iconKey: 'eye-off',
     defaultDurationSec: 17.3,
+    bgImageUrl: '/src/assets/images/sk_06_crossing_1797738125932.jpg',
   },
   {
     id: 'sk-07',
@@ -132,10 +242,25 @@ export const SHISA_KANKO_SCENES: SceneItem[] = [
     zhSubtitle: '一看二指三口呼：“上方无吊运重物，起重机安全距离达标！”',
     narration:
       'Shisa Kanko ketujuh Divisi Inspeksi QM-GP. Saat melakukan inspeksi, pastikan tidak ada crane atau beban gantung yang melintas di atas area inspeksi Anda. Arahkan pandangan dan tunjuk ke atas, lalu ucapkan: Tidak ada beban gantung di atas, jarak dengan alat angkat memenuhi persyaratan!',
+    narrationCues: [
+      {
+        id: 'Shisa Kanko ketujuh Divisi Inspeksi QM-GP.',
+        zh: 'QM-GP检验科指差呼称第七项。',
+      },
+      {
+        id: 'Saat melakukan inspeksi, pastikan tidak ada crane atau beban gantung yang melintas di atas area inspeksi Anda.',
+        zh: '检验时，请确认您的检验区域上方没有行车或吊运重物通过。',
+      },
+      {
+        id: 'Arahkan pandangan dan tunjuk ke atas, lalu ucapkan: Tidak ada beban gantung di atas, jarak dengan alat angkat memenuhi persyaratan!',
+        zh: '抬头指向上方并口呼：“上方无吊运重物，与起重机安全距离达标！”',
+      },
+    ],
     severity: 'kritis',
     pose: 'stop',
     iconKey: 'crane',
     defaultDurationSec: 17.18,
+    bgImageUrl: '/src/assets/images/sk_07_overhead_1797738124903.jpg',
   },
   {
     id: 'sk-08',
@@ -149,10 +274,25 @@ export const SHISA_KANKO_SCENES: SceneItem[] = [
     zhSubtitle: '一看二指三口呼：“行车指挥人员已就位！”',
     narration:
       'Shisa Kanko kedelapan Divisi Inspeksi QM-GP. Saat melakukan inspeksi di area gudang, pastikan selalu ada personel pemberi aba-aba crane yang bersiaga mengarahkan operasi. Tunjuk petugas pemandu di posisi aman, lalu ucapkan: Petugas pemberi aba-aba telah siap!',
+    narrationCues: [
+      {
+        id: 'Shisa Kanko kedelapan Divisi Inspeksi QM-GP.',
+        zh: 'QM-GP检验科指差呼称第八项。',
+      },
+      {
+        id: 'Saat melakukan inspeksi di area gudang, pastikan selalu ada personel pemberi aba-aba crane yang bersiaga mengarahkan operasi.',
+        zh: '在仓库区域检验时，请确认始终有专职行车指挥人员就位引导作业。',
+      },
+      {
+        id: 'Tunjuk petugas pemandu di posisi aman, lalu ucapkan: Petugas pemberi aba-aba telah siap!',
+        zh: '指向安全位置上的指挥人员并口呼：“行车指挥人员已就位！”',
+      },
+    ],
     severity: 'waspada',
     pose: 'present',
     iconKey: 'megaphone',
     defaultDurationSec: 17.38,
+    bgImageUrl: '/src/assets/images/sk_08_signalman_1797738127046.jpg',
   },
   {
     id: 'sk-09',
@@ -166,10 +306,25 @@ export const SHISA_KANKO_SCENES: SceneItem[] = [
     zhSubtitle: '一看二指三口呼：“距打磨区域保持3米安全距离，安全！”',
     narration:
       'Shisa Kanko kesembilan Divisi Inspeksi QM-GP. Personel wajib menjaga jarak aman dari pengerindaan sejauh tiga meter saat proses grinding pemolesan berlangsung. Periksa batas jarak aman, tunjuk arah percikan, lalu ucapkan: Jarak tiga meter dari area pengerindaan, aman!',
+    narrationCues: [
+      {
+        id: 'Shisa Kanko kesembilan Divisi Inspeksi QM-GP.',
+        zh: 'QM-GP检验科指差呼称第九项。',
+      },
+      {
+        id: 'Personel wajib menjaga jarak aman dari pengerindaan sejauh tiga meter saat proses grinding pemolesan berlangsung.',
+        zh: '在打磨抛光作业期间，人员必须与打磨区保持3米安全距离。',
+      },
+      {
+        id: 'Periksa batas jarak aman, tunjuk arah percikan, lalu ucapkan: Jarak tiga meter dari area pengerindaan, aman!',
+        zh: '确认安全界线，指向火花方向并口呼：“距打磨区域3米安全距离，安全！”',
+      },
+    ],
     severity: 'tinggi',
     pose: 'inspect',
     iconKey: 'spark',
     defaultDurationSec: 17.13,
+    bgImageUrl: '/src/assets/images/sk_09_grinding_1797738124568.jpg',
   },
   {
     id: 'sk-closing',
@@ -183,9 +338,28 @@ export const SHISA_KANKO_SCENES: SceneItem[] = [
     zhSubtitle: '感谢您认真落实印尼PT TTRI公司QM-GP检验科指差呼称安全准则。',
     narration:
       'Luar biasa, rekan-rekan Divisi Inspeksi QM-GP! Itulah sembilan poin konfirmasi Shisa Kanko di area stockpile dan gudang baja PT TTRI. Biasakan selalu Lihat, Tunjuk, dan Ucapkan sebelum bekerja demi keselamatan diri sendiri, rekan kerja, dan mutu terbaik. Zero Accident, semangat bekerja aman!',
+    narrationCues: [
+      {
+        id: 'Luar biasa, rekan-rekan Divisi Inspeksi QM-GP!',
+        zh: '太棒了，QM-GP检验科的伙伴们！',
+      },
+      {
+        id: 'Itulah sembilan poin konfirmasi Shisa Kanko di area stockpile dan gudang baja PT TTRI.',
+        zh: '以上就是印尼PT TTRI公司堆场及钢材仓库的九项指差呼称安全确认要点。',
+      },
+      {
+        id: 'Biasakan selalu Lihat, Tunjuk, dan Ucapkan sebelum bekerja demi keselamatan diri sendiri, rekan kerja, dan mutu terbaik.',
+        zh: '为了您自己、同事的安全及卓越品质，请在作业前始终养成“一看、二指、三口呼”的好习惯。',
+      },
+      {
+        id: 'Zero Accident, semangat bekerja aman!',
+        zh: '零事故，安全作业加油！',
+      },
+    ],
     severity: 'info',
     pose: 'closing',
     iconKey: 'check',
     defaultDurationSec: 19.75,
+    bgImageUrl: '/src/assets/images/sk_closing_clean_1797738156621.jpg',
   },
 ];
