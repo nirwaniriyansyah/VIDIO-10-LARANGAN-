@@ -79,7 +79,7 @@ export function ExportPanel({
     : activeScene.defaultDurationSec;
   const activeSceneLabel =
     activeScene.kind === 'rule'
-      ? `Larangan ${activeScene.indexLabel}`
+      ? `${activeScene.id.startsWith('sk-') ? 'Shisa Kanko' : 'Larangan'} ${activeScene.indexLabel}`
       : activeScene.kind === 'intro'
         ? 'Intro'
         : 'Penutup';

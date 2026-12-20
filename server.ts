@@ -328,8 +328,286 @@ app.post('/api/script/adapt', async (req, res) => {
   }
 });
 
-const MAX_UPLOAD_BYTES = 200 * 1024 * 1024; // 200 MB safety cap
+const MAX_UPLOAD_BYTES = 200 * 1024 * 1024; // 200 MB total safety cap
+const MAX_CHUNK_BYTES = 16 * 1024 * 1024; // 16 MB per chunk (well below 32 MB proxy limit)
+const JOB_TTL_MS = 30 * 60 * 1000;
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+interface ExportUploadJob {
+  inPath: string;
+  outPath: string;
+  totalBytes: number;
+  createdAt: number;
+  filename: string;
+  converting: boolean;
+}
+
+const exportJobs = new Map<string, ExportUploadJob>();
+
+function sanitizeMp4Filename(raw: unknown): string {
+  const base = typeof raw === 'string' ? raw.trim() : '';
+  const cleaned = base.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/_{2,}/g, '_').slice(0, 80);
+  if (!cleaned) return 'PT_TTRI_QM_GP_Video.mp4';
+  const withoutExt = cleaned.replace(/\.(mp4|webm)$/i, '');
+  return `${withoutExt || 'PT_TTRI_QM_GP_Video'}.mp4`;
+}
+
+function cleanupJobFiles(jobId: string, inPath: string, outPath: string) {
+  exportJobs.delete(jobId);
+  fs.promises.unlink(inPath).catch(() => {});
+  fs.promises.unlink(outPath).catch(() => {});
+}
+
+// Periodically expire abandoned chunked upload sessions
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, job] of exportJobs.entries()) {
+    if (!job.converting && now - job.createdAt > JOB_TTL_MS) {
+      cleanupJobFiles(id, job.inPath, job.outPath);
+    }
+  }
+}, 5 * 60 * 1000).unref();
+
+function runFfmpegAndSendMp4(
+  inPath: string,
+  outPath: string,
+  downloadFilename: string,
+  res: express.Response,
+  cleanup: () => void
+) {
+  const args = [
+    '-y',
+    '-fflags',
+    '+genpts',
+    '-i',
+    inPath,
+    '-map',
+    '0:v:0',
+    '-map',
+    '0:a:0?',
+    '-vf',
+    'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+    '-c:v',
+    'libx264',
+    '-preset',
+    'veryfast',
+    '-crf',
+    '23',
+    '-pix_fmt',
+    'yuv420p',
+    '-vsync',
+    'cfr',
+    '-r',
+    '30',
+    '-c:a',
+    'aac',
+    '-b:a',
+    '128k',
+    '-ar',
+    '44100',
+    '-movflags',
+    '+faststart',
+    outPath,
+  ];
+
+  const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderrTail = '';
+  proc.stderr.on('data', (chunk: Buffer) => {
+    stderrTail = (stderrTail + chunk.toString()).slice(-1800);
+  });
+
+  const killTimer = setTimeout(() => {
+    try {
+      proc.kill('SIGKILL');
+    } catch {
+      // ignore
+    }
+  }, 180_000);
+
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      clearTimeout(killTimer);
+      try {
+        proc.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      cleanup();
+    }
+  });
+
+  proc.on('error', () => {
+    clearTimeout(killTimer);
+    cleanup();
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Konverter MP4 (FFmpeg) tidak tersedia di server.' });
+    }
+  });
+
+  proc.on('close', (code) => {
+    clearTimeout(killTimer);
+    if (res.headersSent) {
+      cleanup();
+      return;
+    }
+    if (code !== 0 || !fs.existsSync(outPath)) {
+      console.error('FFmpeg conversion failed:', stderrTail);
+      cleanup();
+      res.status(500).json({ error: 'Gagal mengonversi rekaman menjadi MP4.' });
+      return;
+    }
+
+    const stat = fs.statSync(outPath);
+    if (stat.size < 1024) {
+      cleanup();
+      res.status(500).json({ error: 'Hasil konversi MP4 kosong.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Content-Length', String(stat.size));
+    res.setHeader('Content-Disposition', `attachment; filename="${downloadFilename}"`);
+
+    const readStream = fs.createReadStream(outPath);
+    readStream.on('error', () => {
+      cleanup();
+      res.end();
+    });
+    readStream.on('close', cleanup);
+    readStream.pipe(res);
+  });
+}
+
+// Chunked MP4 conversion endpoints (avoids reverse-proxy body limits on long HD exports)
+app.post('/api/export/mp4/init', (req, res) => {
+  const jobId = crypto.randomUUID();
+  const inPath = path.join(os.tmpdir(), `ttri-in-${jobId}.webm`);
+  const outPath = path.join(os.tmpdir(), `ttri-out-${jobId}.mp4`);
+  const filename = sanitizeMp4Filename(req.body?.filename ?? req.query?.filename);
+  try {
+    fs.writeFileSync(inPath, Buffer.alloc(0));
+  } catch {
+    res.status(500).json({ error: 'Gagal menyiapkan ruang unggahan sementara di server.' });
+    return;
+  }
+  exportJobs.set(jobId, {
+    inPath,
+    outPath,
+    totalBytes: 0,
+    createdAt: Date.now(),
+    filename,
+    converting: false,
+  });
+  res.json({ jobId, filename });
+});
+
+app.post('/api/export/mp4/chunk/:jobId', (req, res) => {
+  const jobId = String(req.params.jobId || '');
+  if (!UUID_REGEX.test(jobId)) {
+    res.status(400).json({ error: 'ID sesi unggahan tidak valid.' });
+    return;
+  }
+  const job = exportJobs.get(jobId);
+  if (!job || job.converting) {
+    res.status(404).json({ error: 'Sesi unggahan video tidak ditemukan atau sudah diproses.' });
+    return;
+  }
+
+  const contentLength = Number(req.headers['content-length'] || 0);
+  if (contentLength > MAX_CHUNK_BYTES) {
+    res.status(413).json({ error: 'Ukuran potongan video melebihi batas unggahan.' });
+    return;
+  }
+
+  let chunkBytes = 0;
+  let aborted = false;
+  const writeStream = fs.createWriteStream(job.inPath, { flags: 'a' });
+
+  req.on('data', (chunk: Buffer) => {
+    chunkBytes += chunk.length;
+    job.totalBytes += chunk.length;
+    if (chunkBytes > MAX_CHUNK_BYTES || job.totalBytes > MAX_UPLOAD_BYTES) {
+      if (!aborted) {
+        aborted = true;
+        writeStream.destroy();
+        cleanupJobFiles(jobId, job.inPath, job.outPath);
+        if (!res.headersSent) {
+          res.status(413).json({ error: 'Ukuran berkas rekaman melebihi batas 200 MB.' });
+        }
+        req.destroy();
+      }
+    }
+  });
+
+  req.on('error', () => {
+    if (!aborted) {
+      aborted = true;
+      writeStream.destroy();
+      if (!res.headersSent) {
+        res.status(400).json({ error: 'Potongan video terputus saat diunggah.' });
+      }
+    }
+  });
+
+  writeStream.on('error', () => {
+    if (!aborted) {
+      aborted = true;
+      cleanupJobFiles(jobId, job.inPath, job.outPath);
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Gagal menulis potongan video di server.' });
+      }
+    }
+  });
+
+  writeStream.on('finish', () => {
+    if (aborted) return;
+    res.json({ ok: true, receivedBytes: chunkBytes, totalBytes: job.totalBytes });
+  });
+
+  req.pipe(writeStream);
+});
+
+app.post('/api/export/mp4/finish/:jobId', (req, res) => {
+  const jobId = String(req.params.jobId || '');
+  if (!UUID_REGEX.test(jobId)) {
+    res.status(400).json({ error: 'ID sesi unggahan tidak valid.' });
+    return;
+  }
+  const job = exportJobs.get(jobId);
+  if (!job || job.converting) {
+    res.status(404).json({ error: 'Sesi unggahan video tidak ditemukan atau sudah diproses.' });
+    return;
+  }
+  if (job.totalBytes < 1024 || !fs.existsSync(job.inPath)) {
+    cleanupJobFiles(jobId, job.inPath, job.outPath);
+    res.status(400).json({ error: 'Data video rekaman kosong atau terlalu kecil.' });
+    return;
+  }
+
+  job.converting = true;
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    cleanupJobFiles(jobId, job.inPath, job.outPath);
+  };
+  runFfmpegAndSendMp4(job.inPath, job.outPath, job.filename, res, cleanup);
+});
+
+app.delete('/api/export/mp4/:jobId', (req, res) => {
+  const jobId = String(req.params.jobId || '');
+  if (!UUID_REGEX.test(jobId)) {
+    res.status(400).json({ error: 'ID sesi tidak valid.' });
+    return;
+  }
+  const job = exportJobs.get(jobId);
+  if (job && !job.converting) {
+    cleanupJobFiles(jobId, job.inPath, job.outPath);
+  }
+  res.json({ ok: true });
+});
+
+// Single-POST MP4 conversion endpoint (kept for short clips & backwards compatibility)
 app.post('/api/export/mp4', (req, res) => {
   const contentLength = Number(req.headers['content-length'] || 0);
   if (contentLength > MAX_UPLOAD_BYTES) {
@@ -340,6 +618,7 @@ app.post('/api/export/mp4', (req, res) => {
   const jobId = crypto.randomUUID();
   const inPath = path.join(os.tmpdir(), `ttri-in-${jobId}.webm`);
   const outPath = path.join(os.tmpdir(), `ttri-out-${jobId}.mp4`);
+  const downloadFilename = sanitizeMp4Filename(req.query?.filename);
 
   let cleaned = false;
   const cleanup = () => {
@@ -394,92 +673,7 @@ app.post('/api/export/mp4', (req, res) => {
       res.status(400).json({ error: 'Data video rekaman kosong atau terlalu kecil.' });
       return;
     }
-
-    const args = [
-      '-y',
-      '-i',
-      inPath,
-      '-c:v',
-      'libx264',
-      '-preset',
-      'veryfast',
-      '-crf',
-      '22',
-      '-pix_fmt',
-      'yuv420p',
-      '-r',
-      '30',
-      '-c:a',
-      'aac',
-      '-b:a',
-      '128k',
-      '-ar',
-      '44100',
-      '-movflags',
-      '+faststart',
-      outPath,
-    ];
-
-    const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
-    let stderrTail = '';
-    proc.stderr.on('data', (chunk: Buffer) => {
-      stderrTail = (stderrTail + chunk.toString()).slice(-1500);
-    });
-
-    const killTimer = setTimeout(() => {
-      try {
-        proc.kill('SIGKILL');
-      } catch {
-        // ignore
-      }
-    }, 180_000);
-
-    res.on('close', () => {
-      if (!res.writableEnded) {
-        clearTimeout(killTimer);
-        try {
-          proc.kill('SIGKILL');
-        } catch {
-          // ignore
-        }
-        cleanup();
-      }
-    });
-
-    proc.on('error', () => {
-      clearTimeout(killTimer);
-      cleanup();
-      if (!res.headersSent) {
-        res.status(500).json({ error: 'Konverter MP4 (FFmpeg) tidak tersedia di server.' });
-      }
-    });
-
-    proc.on('close', (code) => {
-      clearTimeout(killTimer);
-      if (res.headersSent) {
-        cleanup();
-        return;
-      }
-      if (code !== 0 || !fs.existsSync(outPath)) {
-        console.error('FFmpeg conversion failed:', stderrTail);
-        cleanup();
-        res.status(500).json({ error: 'Gagal mengonversi rekaman menjadi MP4.' });
-        return;
-      }
-
-      const stat = fs.statSync(outPath);
-      res.setHeader('Content-Type', 'video/mp4');
-      res.setHeader('Content-Length', String(stat.size));
-      res.setHeader('Content-Disposition', 'attachment; filename="PT_TTRI_10_Larangan_QM_GP.mp4"');
-
-      const readStream = fs.createReadStream(outPath);
-      readStream.on('error', () => {
-        cleanup();
-        res.end();
-      });
-      readStream.on('close', cleanup);
-      readStream.pipe(res);
-    });
+    runFfmpegAndSendMp4(inPath, outPath, downloadFilename, res, cleanup);
   });
 
   req.pipe(writeStream);
