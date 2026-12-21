@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Loader2, X } from 'lucide-react';
 import type { IconKey, PoseKey, Severity } from '../types/studio';
+import { safeApiFetch } from '../utils/safeApiFetch';
 
 interface AdaptedRule {
   title: string;
@@ -43,15 +44,19 @@ export function AdaptScriptModal({ isOpen, onClose, onApplyRules }: AdaptScriptM
 
     setIsLoading(true);
     try {
-      const response = await fetch('/api/script/adapt', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ rawText: trimmed, tone }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data?.error || 'Gagal menyusun ulang naskah.');
-      }
+      const data = await safeApiFetch<{ rules?: AdaptedRule[] }>(
+        '/api/script/adapt',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rawText: trimmed, tone }),
+        },
+        {
+          maxRetries: 2,
+          baseDelayMs: 800,
+          fallbackError: 'Gagal menyusun ulang naskah.',
+        }
+      );
       if (!Array.isArray(data?.rules) || data.rules.length === 0) {
         throw new Error('Tidak ada aturan yang ditemukan dari teks tersebut.');
       }

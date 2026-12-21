@@ -27,6 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { AI_ADMINS, AI_ADMIN_MAP, DEFAULT_BRIEFS } from '../data/aiAdmins';
+import { safeApiFetch } from '../utils/safeApiFetch';
 import type {
   AiAdminId,
   AiAdminRecord,
@@ -583,36 +584,46 @@ export function AiPipelinePanel({
       .filter(Boolean);
 
     try {
-      const response = await fetch('/api/ai-admins/step', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          adminId,
-          programTitle,
-          brief: pipeline.brief.trim() || DEFAULT_BRIEFS[program],
-          customPrompt: (pipeline.customPrompt || '').trim(),
-          attachments: attachments.map((att) => ({
-            name: att.name,
-            mimeType: att.mimeType,
-            base64Data: att.base64Data,
-            textContent: att.textContent,
-            metaNote: att.metaNote,
-            isFramePreview: att.isFramePreview,
-          })),
-          revisionNote: revisionText,
-          voiceName,
-          readyAudioCount,
-          totalDurationSec: Math.round(totalDurationSec),
-          showSubtitles,
-          scenes: buildScenePayload(),
-          previousOutputs,
-        }),
-        signal: options?.signal,
-      });
+      const data = await safeApiFetch<{
+        output: AiAdminRecord['output'];
+        updatedAt?: string;
+      }>(
+        '/api/ai-admins/step',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            adminId,
+            programTitle,
+            brief: pipeline.brief.trim() || DEFAULT_BRIEFS[program],
+            customPrompt: (pipeline.customPrompt || '').trim(),
+            attachments: attachments.map((att) => ({
+              name: att.name,
+              mimeType: att.mimeType,
+              base64Data: att.base64Data,
+              textContent: att.textContent,
+              metaNote: att.metaNote,
+              isFramePreview: att.isFramePreview,
+            })),
+            revisionNote: revisionText,
+            voiceName,
+            readyAudioCount,
+            totalDurationSec: Math.round(totalDurationSec),
+            showSubtitles,
+            scenes: buildScenePayload(),
+            previousOutputs,
+          }),
+          signal: options?.signal,
+        },
+        {
+          maxRetries: 2,
+          baseDelayMs: 900,
+          fallbackError: `${def.name} gagal memproses prosedur.`,
+        }
+      );
 
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data?.error || `${def.name} gagal memproses prosedur.`);
+      if (!data?.output || typeof data.output !== 'object') {
+        throw new Error(`${def.name} tidak mengembalikan hasil terstruktur yang valid.`);
       }
 
       const nextRecord: AiAdminRecord = {

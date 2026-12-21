@@ -23,6 +23,7 @@ import { PresentationPanel } from './components/PresentationPanel';
 import { SceneEditorPanel } from './components/SceneEditorPanel';
 import { SceneSidebar } from './components/SceneSidebar';
 import { AI_ADMINS, createInitialPipelineState } from './data/aiAdmins';
+import { safeApiFetch } from './utils/safeApiFetch';
 import {
   COMPANY_LOGO_URL,
   DEFAULT_SCENES,
@@ -746,19 +747,31 @@ export default function App() {
       });
 
       try {
-        const response = await fetch('/api/tts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            text: scene.narration,
-            voice: voiceId,
-            style: voicePreset.stylePrompt,
-          }),
-          signal,
-        });
-        const data = await response.json();
-        if (!response.ok) {
-          throw new Error(data?.error || 'Gagal membuat audio narasi.');
+        const data = await safeApiFetch<{
+          audioBase64?: string;
+          mimeType?: string;
+          durationSec?: number;
+        }>(
+          '/api/tts',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              text: scene.narration,
+              voice: voiceId,
+              style: voicePreset.stylePrompt,
+            }),
+            signal,
+          },
+          {
+            maxRetries: 2,
+            baseDelayMs: 800,
+            fallbackError: 'Gagal membuat audio narasi.',
+          }
+        );
+
+        if (!data?.audioBase64) {
+          throw new Error('Server tidak mengembalikan data audio narasi.');
         }
 
         const objectUrl = base64WavToObjectUrl(data.audioBase64, data.mimeType || 'audio/wav');

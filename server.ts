@@ -56,31 +56,257 @@ const ALLOWED_ICONS = new Set([
   'sparkles',
 ]);
 
-function extractApiError(err: unknown): { status: number; message: string } {
-  const raw = err instanceof Error ? err.message : String(err);
-  const upper = raw.toUpperCase();
-  if (upper.includes('API_KEY_INVALID') || upper.includes('MISSING')) {
-    return {
-      status: 400,
-      message: 'API key Gemini belum valid. Periksa pengaturan di panel Settings > Secrets.',
-    };
+const QUOTA_EXCEEDED_MESSAGE = 'Kuota Gemini sedang terbatas. Silakan coba kembali nanti';
+
+interface ParsedApiError {
+  status: number;
+  message: string;
+  isQuota: boolean;
+  isDailyQuota: boolean;
+  isTransient: boolean;
+  code: string;
+}
+
+function redactSecrets(text: string): string {
+  return text
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]')
+    .replace(/([?&]key=)[^&\s"']+/gi, '$1[REDACTED]')
+    .replace(/(x-goog-api-key["']?\s*[:=]\s*["']?)[^\s"',}]+/gi, '$1[REDACTED]')
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]');
+}
+
+function extractNumericStatus(err: unknown): number | null {
+  if (!err || typeof err !== 'object') return null;
+  const obj = err as Record<string, unknown>;
+  for (const key of ['status', 'statusCode', 'code']) {
+    const val = obj[key];
+    if (typeof val === 'number' && val >= 400 && val <= 599) return val;
+    if (typeof val === 'string') {
+      const parsed = Number(val);
+      if (Number.isInteger(parsed) && parsed >= 400 && parsed <= 599) return parsed;
+    }
   }
-  if (upper.includes('PERMISSION_DENIED') || upper.includes('403')) {
-    return {
-      status: 403,
-      message: 'Akses ditolak oleh layanan Gemini. Periksa API key Anda di panel Settings > Secrets.',
-    };
-  }
-  if (upper.includes('RESOURCE_EXHAUSTED') || upper.includes('429')) {
+  return null;
+}
+
+function extractApiError(err: unknown): ParsedApiError {
+  const rawMessage = err instanceof Error ? err.message : String(err ?? '');
+  const sanitizedRaw = redactSecrets(rawMessage);
+  const upper = sanitizedRaw.toUpperCase();
+  const numericStatus = extractNumericStatus(err);
+
+  const isDailyQuota =
+    upper.includes('PER_DAY') ||
+    upper.includes('DAILY') ||
+    upper.includes('FREE_TIER') ||
+    upper.includes('BILLING') ||
+    upper.includes('QUOTA EXCEEDED') ||
+    upper.includes('EXCEEDED YOUR CURRENT QUOTA');
+
+  if (
+    numericStatus === 429 ||
+    upper.includes('RESOURCE_EXHAUSTED') ||
+    upper.includes('TOO MANY REQUESTS') ||
+    /\b429\b/.test(upper)
+  ) {
     return {
       status: 429,
-      message: 'Kuota API Gemini sedang penuh atau terbatas. Coba kembali beberapa saat lagi.',
+      message: QUOTA_EXCEEDED_MESSAGE,
+      isQuota: true,
+      isDailyQuota,
+      isTransient: false,
+      code: isDailyQuota ? 'DAILY_QUOTA_EXHAUSTED' : 'RESOURCE_EXHAUSTED',
     };
   }
+
+  if (numericStatus === 401 || upper.includes('UNAUTHENTICATED') || /\b401\b/.test(upper)) {
+    return {
+      status: 401,
+      message: 'Autentikasi API Gemini gagal. Periksa API key di panel Settings > Secrets.',
+      isQuota: false,
+      isDailyQuota: false,
+      isTransient: false,
+      code: 'UNAUTHENTICATED',
+    };
+  }
+
+  if (numericStatus === 403 || upper.includes('PERMISSION_DENIED') || /\b403\b/.test(upper)) {
+    return {
+      status: 403,
+      message: 'Akses ditolak oleh layanan Gemini. Periksa izin API key Anda di panel Settings > Secrets.',
+      isQuota: false,
+      isDailyQuota: false,
+      isTransient: false,
+      code: 'PERMISSION_DENIED',
+    };
+  }
+
+  if (numericStatus === 404 || upper.includes('NOT_FOUND') || /\b404\b/.test(upper)) {
+    return {
+      status: 404,
+      message: 'Model atau endpoint Gemini tidak ditemukan. Periksa konfigurasi model di server.',
+      isQuota: false,
+      isDailyQuota: false,
+      isTransient: false,
+      code: 'NOT_FOUND',
+    };
+  }
+
+  if (
+    numericStatus === 400 ||
+    upper.includes('API_KEY_INVALID') ||
+    upper.includes('INVALID_ARGUMENT') ||
+    upper.includes('API KEY NOT VALID')
+  ) {
+    return {
+      status: 400,
+      message: upper.includes('API_KEY') || upper.includes('API KEY')
+        ? 'API key Gemini belum valid. Periksa pengaturan di panel Settings > Secrets.'
+        : 'Permintaan ke layanan Gemini tidak valid. Periksa isi brief, prompt, atau format lampiran.',
+      isQuota: false,
+      isDailyQuota: false,
+      isTransient: false,
+      code: upper.includes('API_KEY') ? 'API_KEY_INVALID' : 'INVALID_ARGUMENT',
+    };
+  }
+
+  if (numericStatus === 413 || upper.includes('PAYLOAD TOO LARGE') || upper.includes('ENTITY.TOO.LARGE')) {
+    return {
+      status: 413,
+      message: 'Ukuran data atau lampiran terlalu besar untuk diproses sekaligus.',
+      isQuota: false,
+      isDailyQuota: false,
+      isTransient: false,
+      code: 'PAYLOAD_TOO_LARGE',
+    };
+  }
+
+  if (
+    numericStatus === 503 ||
+    upper.includes('UNAVAILABLE') ||
+    upper.includes('OVERLOADED') ||
+    /\b503\b/.test(upper)
+  ) {
+    return {
+      status: 503,
+      message: 'Layanan Gemini sedang sibuk sementara. Silakan coba kembali beberapa saat lagi.',
+      isQuota: false,
+      isDailyQuota: false,
+      isTransient: true,
+      code: 'UNAVAILABLE',
+    };
+  }
+
+  if (
+    numericStatus === 502 ||
+    numericStatus === 504 ||
+    upper.includes('DEADLINE_EXCEEDED') ||
+    upper.includes('TIMEOUT') ||
+    upper.includes('ECONNRESET') ||
+    upper.includes('ETIMEDOUT') ||
+    upper.includes('FETCH FAILED')
+  ) {
+    return {
+      status: numericStatus === 504 || upper.includes('TIMEOUT') ? 504 : 502,
+      message: 'Koneksi ke layanan Gemini mengalami gangguan sementara. Silakan coba kembali.',
+      isQuota: false,
+      isDailyQuota: false,
+      isTransient: true,
+      code: 'UPSTREAM_TRANSIENT',
+    };
+  }
+
   return {
-    status: 500,
-    message: raw || 'Terjadi gangguan pada server saat memproses permintaan AI.',
+    status: numericStatus === 500 ? 500 : 500,
+    message: 'Terjadi gangguan pada server saat memproses permintaan AI. Silakan coba kembali.',
+    isQuota: false,
+    isDailyQuota: false,
+    isTransient: true,
+    code: 'INTERNAL_ERROR',
   };
+}
+
+function logGeminiError(
+  endpoint: string,
+  context: Record<string, unknown>,
+  err: unknown,
+  parsed: ParsedApiError
+) {
+  const rawMessage = err instanceof Error ? err.message : String(err ?? '');
+  console.error(
+    JSON.stringify({
+      scope: 'gemini-api',
+      timestamp: new Date().toISOString(),
+      endpoint,
+      ...context,
+      status: parsed.status,
+      code: parsed.code,
+      isQuota: parsed.isQuota,
+      isDailyQuota: parsed.isDailyQuota,
+      detail: redactSecrets(rawMessage).slice(0, 400),
+    })
+  );
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function callGeminiWithRetry<T>(
+  endpoint: string,
+  context: Record<string, unknown>,
+  fn: () => Promise<T>,
+  options: { maxRetries?: number; baseDelayMs?: number } = {}
+): Promise<T> {
+  const maxRetries = options.maxRetries ?? 2;
+  const baseDelayMs = options.baseDelayMs ?? 700;
+  let lastErr: unknown;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      const parsed = extractApiError(err);
+      logGeminiError(endpoint, { ...context, attempt: attempt + 1 }, err, parsed);
+
+      // Never retry quota exhaustion (429) or non-transient 4xx errors
+      if (!parsed.isTransient || parsed.isQuota || attempt >= maxRetries) {
+        throw err;
+      }
+
+      await sleep(baseDelayMs * Math.pow(2, attempt));
+    }
+  }
+  throw lastErr;
+}
+
+function parseJsonObject(rawText: string): Record<string, unknown> | null {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!cleaned) return null;
+
+  try {
+    const val = JSON.parse(cleaned);
+    return val && typeof val === 'object' && !Array.isArray(val)
+      ? (val as Record<string, unknown>)
+      : null;
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      try {
+        const val = JSON.parse(cleaned.slice(start, end + 1));
+        return val && typeof val === 'object' && !Array.isArray(val)
+          ? (val as Record<string, unknown>)
+          : null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
 }
 
 app.get('/api/health', (_req, res) => {
@@ -143,11 +369,21 @@ app.post('/api/tts', async (req, res) => {
 
     let interaction;
     try {
-      interaction = await createSpeechInteraction('gemini-3.8-flash-tts');
+      interaction = await callGeminiWithRetry(
+        '/api/tts',
+        { model: 'gemini-3.8-flash-tts', voice },
+        () => createSpeechInteraction('gemini-3.8-flash-tts'),
+        { maxRetries: 1, baseDelayMs: 600 }
+      );
     } catch (primaryErr) {
-      const msg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
-      if (msg.includes('429') || msg.toUpperCase().includes('RESOURCE_EXHAUSTED')) {
-        interaction = await createSpeechInteraction('gemini-3.8-flash-lite-tts');
+      const parsedPrimary = extractApiError(primaryErr);
+      if (parsedPrimary.isQuota && !parsedPrimary.isDailyQuota) {
+        interaction = await callGeminiWithRetry(
+          '/api/tts',
+          { model: 'gemini-3.8-flash-lite-tts', voice, fallbackFrom: 'gemini-3.8-flash-tts' },
+          () => createSpeechInteraction('gemini-3.8-flash-lite-tts'),
+          { maxRetries: 0 }
+        );
       } else {
         throw primaryErr;
       }
@@ -190,8 +426,9 @@ app.post('/api/tts', async (req, res) => {
       durationSec,
     });
   } catch (err) {
-    const { status, message } = extractApiError(err);
-    res.status(status).json({ error: message });
+    const parsed = extractApiError(err);
+    logGeminiError('/api/tts', { stage: 'response' }, err, parsed);
+    res.status(parsed.status).json({ error: parsed.message });
   }
 });
 
@@ -217,9 +454,13 @@ app.post('/api/script/adapt', async (req, res) => {
       return;
     }
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      system_instruction:
+    const interaction = await callGeminiWithRetry(
+      '/api/script/adapt',
+      { model: 'gemini-helium' },
+      () =>
+        ai.interactions.create({
+          model: 'gemini-helium',
+          system_instruction:
         'Anda adalah penulis naskah video sosialisasi K3 dan Quality Management (QM-GP) untuk PT TTRI. Tugas Anda mengubah daftar larangan atau dokumen SOP yang diberikan pengguna menjadi tepat 10 adegan larangan (jika kurang dari 10, tetap hasilkan sebanyak aturan yang tertulis, maksimal 10) dalam Bahasa Indonesia profesional dengan nada ' +
         tone +
         '. Buat setiap poin ringkas, mudah dibaca di layar video 16:9, serta naskah narasi suara (voiceover) yang mengalir alami selama 7–12 detik per aturan tanpa markdown atau emoji.',
@@ -283,7 +524,8 @@ app.post('/api/script/adapt', async (req, res) => {
         },
       },
       store: false,
-    });
+      })
+    );
 
     const jsonText = interaction.output_text?.trim();
     if (!jsonText) {
@@ -291,7 +533,7 @@ app.post('/api/script/adapt', async (req, res) => {
       return;
     }
 
-    const parsed = JSON.parse(jsonText) as {
+    const parsed = parseJsonObject(jsonText) as {
       rules?: Array<{
         title?: string;
         shortRule?: string;
@@ -301,7 +543,21 @@ app.post('/api/script/adapt', async (req, res) => {
         pose?: string;
         iconKey?: string;
       }>;
-    };
+    } | null;
+
+    if (!parsed) {
+      console.error(
+        JSON.stringify({
+          scope: 'gemini-api',
+          timestamp: new Date().toISOString(),
+          endpoint: '/api/script/adapt',
+          code: 'INVALID_JSON_OUTPUT',
+          detail: redactSecrets(jsonText).slice(0, 240),
+        })
+      );
+      res.status(502).json({ error: 'Format respons naskah dari AI tidak valid. Silakan coba kembali.' });
+      return;
+    }
 
     const rules = (Array.isArray(parsed.rules) ? parsed.rules : []).slice(0, 10).map((item, idx) => ({
       title: String(item.title || `Larangan #${idx + 1}`).trim(),
@@ -323,8 +579,9 @@ app.post('/api/script/adapt', async (req, res) => {
 
     res.json({ rules });
   } catch (err) {
-    const { status, message } = extractApiError(err);
-    res.status(status).json({ error: message });
+    const parsed = extractApiError(err);
+    logGeminiError('/api/script/adapt', { stage: 'response' }, err, parsed);
+    res.status(parsed.status).json({ error: parsed.message });
   }
 });
 
@@ -590,10 +847,29 @@ app.post('/api/ai-admins/step', async (req, res) => {
 
     let parsed: Record<string, unknown> | null = null;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const interaction = await runInteraction();
+      const interaction = await callGeminiWithRetry(
+        '/api/ai-admins/step',
+        { adminId, model: 'gemini-helium', schemaAttempt: attempt + 1 },
+        runInteraction,
+        { maxRetries: 1, baseDelayMs: 700 }
+      );
       const jsonText = interaction.output_text?.trim();
       if (!jsonText) continue;
-      const candidate = JSON.parse(jsonText) as Record<string, unknown>;
+      const candidate = parseJsonObject(jsonText);
+      if (!candidate) {
+        console.error(
+          JSON.stringify({
+            scope: 'gemini-api',
+            timestamp: new Date().toISOString(),
+            endpoint: '/api/ai-admins/step',
+            adminId,
+            code: 'INVALID_JSON_OUTPUT',
+            schemaAttempt: attempt + 1,
+            detail: redactSecrets(jsonText).slice(0, 240),
+          })
+        );
+        continue;
+      }
       const candSummary = String(candidate.summary ?? '').trim();
       const candDeliverables = toList(candidate.deliverables, 6);
       if (candSummary && candSummary !== '...' && candDeliverables.length > 0) {
@@ -604,7 +880,7 @@ app.post('/api/ai-admins/step', async (req, res) => {
     }
 
     if (!parsed) {
-      res.status(502).json({ error: `${meta.title} tidak mengembalikan hasil terstruktur.` });
+      res.status(502).json({ error: `${meta.title} tidak mengembalikan hasil terstruktur yang valid.` });
       return;
     }
 
@@ -625,8 +901,9 @@ app.post('/api/ai-admins/step', async (req, res) => {
       updatedAt: new Date().toISOString(),
     });
   } catch (err) {
-    const { status, message } = extractApiError(err);
-    res.status(status).json({ error: message });
+    const parsed = extractApiError(err);
+    logGeminiError('/api/ai-admins/step', { stage: 'response' }, err, parsed);
+    res.status(parsed.status).json({ error: parsed.message });
   }
 });
 
@@ -979,6 +1256,42 @@ app.post('/api/export/mp4', (req, res) => {
   });
 
   req.pipe(writeStream);
+});
+
+// Ensure unknown API endpoints always return JSON 404 (never HTML SPA fallback)
+app.all(/^\/api(?:\/.*)?$/, (req, res) => {
+  res.status(404).json({
+    error: `Endpoint API tidak ditemukan: ${req.method} ${req.path}`,
+  });
+});
+
+// Ensure Express/body-parser errors on API routes return JSON instead of HTML stack traces
+app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
+  const errObj = err && typeof err === 'object' ? (err as Record<string, unknown>) : {};
+  const errType = String(errObj.type ?? '');
+  const isApi = req.path.startsWith('/api');
+
+  if (!isApi && !errType) {
+    next(err);
+    return;
+  }
+
+  if (errType === 'entity.parse.failed') {
+    res.status(400).json({ error: 'Format JSON permintaan tidak valid.' });
+    return;
+  }
+  if (errType === 'entity.too.large') {
+    res.status(413).json({
+      error: 'Ukuran data atau lampiran melebihi batas unggahan server (25 MB).',
+    });
+    return;
+  }
+
+  const parsed = extractApiError(err);
+  logGeminiError(req.path, { stage: 'express-middleware', method: req.method }, err, parsed);
+  if (!res.headersSent) {
+    res.status(parsed.status).json({ error: parsed.message });
+  }
 });
 
 async function startServer() {
