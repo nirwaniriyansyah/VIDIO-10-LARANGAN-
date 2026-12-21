@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  Cloud,
   Download,
   FileText,
   Loader2,
@@ -15,7 +16,13 @@ import {
   type PresentationSlide,
   type SlideCardItem,
 } from '../data/presentationSlides';
-import { exportPresentationPptx } from '../utils/pptxExporter';
+import { buildPresentationPptxBlob, exportPresentationPptx } from '../utils/pptxExporter';
+
+interface PresentationPanelProps {
+  isDriveConnected?: boolean;
+  onSaveBlobToDrive?: (filename: string, blob: Blob, mimeType: string) => Promise<string>;
+  onOpenDrive?: () => void;
+}
 
 function accentBarClass(accent: SlideCardItem['accent']): string {
   switch (accent) {
@@ -413,11 +420,16 @@ function SlideStageContent({ slide, total }: { slide: PresentationSlide; total: 
   );
 }
 
-export function PresentationPanel() {
+export function PresentationPanel({
+  isDriveConnected,
+  onSaveBlobToDrive,
+  onOpenDrive,
+}: PresentationPanelProps) {
   const [slideIdx, setSlideIdx] = useState(0);
   const [showNotes, setShowNotes] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isExportingPptx, setIsExportingPptx] = useState(false);
+  const [isSavingPptxDrive, setIsSavingPptxDrive] = useState(false);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -469,6 +481,32 @@ export function PresentationPanel() {
     }
   };
 
+  const handleSavePptxToDrive = async () => {
+    if (!onSaveBlobToDrive) return;
+    if (!isDriveConnected) {
+      onOpenDrive?.();
+      return;
+    }
+    setExportError(null);
+    setExportStatus('Menyusun slide PowerPoint untuk Google Drive...');
+    setIsSavingPptxDrive(true);
+    try {
+      const { filename, blob } = await buildPresentationPptxBlob((label) => setExportStatus(label));
+      setExportStatus(`Mengunggah ${filename} ke Google Drive...`);
+      const message = await onSaveBlobToDrive(
+        filename,
+        blob,
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+      );
+      setExportStatus(message);
+    } catch (err) {
+      setExportStatus(null);
+      setExportError(err instanceof Error ? err.message : 'Gagal menyimpan PPTX ke Google Drive.');
+    } finally {
+      setIsSavingPptxDrive(false);
+    }
+  };
+
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-5 p-5 lg:p-7">
       {/* Header row */}
@@ -482,19 +520,42 @@ export function PresentationPanel() {
           </h1>
         </div>
 
-        <button
-          type="button"
-          onClick={handleDownloadPptx}
-          disabled={isExportingPptx}
-          className="inline-flex items-center gap-2 rounded-lg bg-[#FACC15] px-5 py-2.5 text-xs font-extrabold text-[#0F2744] transition-colors hover:bg-yellow-300 disabled:opacity-60 whitespace-nowrap"
-        >
-          {isExportingPptx ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
-          ) : (
-            <Download className="h-4 w-4" />
+        <div className="flex flex-wrap items-center gap-2">
+          {onSaveBlobToDrive && (
+            <button
+              type="button"
+              onClick={handleSavePptxToDrive}
+              disabled={isExportingPptx || isSavingPptxDrive}
+              className="inline-flex items-center gap-2 rounded-lg border border-sky-500/40 bg-sky-500/15 px-4 py-2.5 text-xs font-semibold text-sky-200 transition-colors hover:bg-sky-500/25 disabled:opacity-60 whitespace-nowrap"
+            >
+              {isSavingPptxDrive ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Cloud className="h-4 w-4" />
+              )}
+              <span>
+                {isSavingPptxDrive
+                  ? 'Menyimpan…'
+                  : isDriveConnected
+                    ? 'Simpan ke Drive'
+                    : 'Hubungkan Drive'}
+              </span>
+            </button>
           )}
-          <span>{isExportingPptx ? 'Menyusun PPTX...' : 'Unduh PowerPoint (.pptx)'}</span>
-        </button>
+          <button
+            type="button"
+            onClick={handleDownloadPptx}
+            disabled={isExportingPptx || isSavingPptxDrive}
+            className="inline-flex items-center gap-2 rounded-lg bg-[#FACC15] px-5 py-2.5 text-xs font-extrabold text-[#0F2744] transition-colors hover:bg-yellow-300 disabled:opacity-60 whitespace-nowrap"
+          >
+            {isExportingPptx ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Download className="h-4 w-4" />
+            )}
+            <span>{isExportingPptx ? 'Menyusun PPTX...' : 'Unduh PowerPoint (.pptx)'}</span>
+          </button>
+        </div>
       </div>
 
       {exportStatus && !exportError && (

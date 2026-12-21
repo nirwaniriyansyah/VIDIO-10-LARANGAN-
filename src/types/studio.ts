@@ -142,6 +142,9 @@ export interface PipelineAttachment {
 
 export interface ProductionPipelineState {
   programId: ProgramId;
+  customTitle?: string;
+  customDivision?: string;
+  targetDurationLabel?: string;
   brief: string;
   customPrompt?: string;
   reviewerName: string;

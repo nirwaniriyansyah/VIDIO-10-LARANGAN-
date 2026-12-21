@@ -63,6 +63,7 @@ interface ExportPanelProps {
   driveSaveMessage?: string | null;
   driveSaveError?: string | null;
   onSaveExportedToDrive?: () => void;
+  onSaveBlobToDrive?: (filename: string, blob: Blob, mimeType: string) => Promise<string>;
   onOpenDrive?: () => void;
 }
 
@@ -106,11 +107,39 @@ export function ExportPanel({
   driveSaveMessage,
   driveSaveError,
   onSaveExportedToDrive,
+  onSaveBlobToDrive,
   onOpenDrive,
 }: ExportPanelProps) {
   const isApproved = approvalState ? approvalState.approvedForRender : true;
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [savingReadyId, setSavingReadyId] = useState<string | null>(null);
+  const [readyDriveMsg, setReadyDriveMsg] = useState<string | null>(null);
+  const [readyDriveErr, setReadyDriveErr] = useState<string | null>(null);
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
+
+  const handleSaveReadyVideo = async (vid: (typeof READY_VIDEOS)[number]) => {
+    if (!onSaveBlobToDrive) return;
+    if (!isDriveConnected) {
+      onOpenDrive?.();
+      return;
+    }
+    setSavingReadyId(vid.id);
+    setReadyDriveMsg(null);
+    setReadyDriveErr(null);
+    try {
+      const resp = await fetch(vid.path);
+      if (!resp.ok) throw new Error(`File ${vid.filename} tidak ditemukan.`);
+      const blob = await resp.blob();
+      const msg = await onSaveBlobToDrive(vid.filename, blob, 'video/mp4');
+      setReadyDriveMsg(msg);
+    } catch (err) {
+      setReadyDriveErr(
+        err instanceof Error ? err.message : 'Gagal menyimpan video ke Google Drive.'
+      );
+    } finally {
+      setSavingReadyId(null);
+    }
+  };
 
   const handleCopyLink = async (id: string, path: string) => {
     const fullUrl = `${origin}${path}`;
@@ -200,11 +229,43 @@ export function ExportPanel({
                       </>
                     )}
                   </button>
+                  {onSaveBlobToDrive && (
+                    <button
+                      type="button"
+                      disabled={savingReadyId === vid.id}
+                      onClick={() => handleSaveReadyVideo(vid)}
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-500/10 px-3 py-1.5 text-[11px] font-semibold text-sky-200 transition-colors hover:bg-sky-500/20 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {savingReadyId === vid.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Cloud className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {savingReadyId === vid.id
+                          ? 'Menyimpan ke Google Drive…'
+                          : isDriveConnected
+                            ? 'Simpan ke Google Drive'
+                            : 'Hubungkan Google Drive'}
+                      </span>
+                    </button>
+                  )}
                 </div>
               </div>
             );
           })}
         </div>
+
+        {readyDriveMsg && (
+          <div className="mt-3 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-200">
+            {readyDriveMsg}
+          </div>
+        )}
+        {readyDriveErr && (
+          <div className="mt-3 rounded-lg border border-red-500/35 bg-red-500/10 px-3.5 py-2 text-xs text-red-200">
+            {readyDriveErr}
+          </div>
+        )}
       </section>
 
       {/* Step 1: Custom Render & Download Video */}

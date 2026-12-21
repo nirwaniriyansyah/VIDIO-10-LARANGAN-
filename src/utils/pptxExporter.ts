@@ -311,9 +311,9 @@ function addCartoonCard(
   });
 }
 
-export async function exportPresentationPptx(
+export async function buildPresentationPptxBlob(
   onStatus?: (label: string) => void
-): Promise<{ filename: string; slideCount: number }> {
+): Promise<{ filename: string; slideCount: number; blob: Blob }> {
   onStatus?.('Memuat aset visual & logo PT TTRI...');
 
   const allUrls = Array.from(
@@ -819,7 +819,30 @@ export async function exportPresentationPptx(
   }
 
   const filename = 'PT_TTRI_Kreasi_Publik_Presentasi.pptx';
+  onStatus?.('Menyusun berkas .pptx...');
+  const rawOutput = await pptx.write({ outputType: 'blob' });
+  const blob =
+    rawOutput instanceof Blob
+      ? rawOutput
+      : new Blob([rawOutput as ArrayBuffer], {
+          type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        });
+  return { filename, slideCount: total, blob };
+}
+
+export async function exportPresentationPptx(
+  onStatus?: (label: string) => void
+): Promise<{ filename: string; slideCount: number }> {
+  const { filename, slideCount, blob } = await buildPresentationPptxBlob(onStatus);
   onStatus?.('Menyiapkan file unduhan .pptx...');
-  await pptx.writeFile({ fileName: filename });
-  return { filename, slideCount: total };
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  return { filename, slideCount };
 }

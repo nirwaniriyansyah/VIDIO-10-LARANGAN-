@@ -4,6 +4,8 @@ import {
   ArrowRight,
   CheckCircle2,
   ClipboardCheck,
+  Cloud,
+  Download,
   Edit3,
   FileText,
   FileVideo,
@@ -14,6 +16,7 @@ import {
   Palette,
   Paperclip,
   Play,
+  PlusCircle,
   RefreshCw,
   Rocket,
   RotateCcw,
@@ -51,6 +54,9 @@ interface AiPipelinePanelProps {
   onResetPipeline: (programId: ProgramId) => void;
   onOpenExport: () => void;
   onOpenPreview: () => void;
+  isDriveConnected?: boolean;
+  onSaveBlobToDrive?: (filename: string, blob: Blob, mimeType: string) => Promise<string>;
+  onOpenDrive?: () => void;
 }
 
 const ADMIN_ICONS: Record<AiAdminId, typeof FileText> = {
@@ -379,6 +385,9 @@ export function AiPipelinePanel({
   onResetPipeline,
   onOpenExport,
   onOpenPreview,
+  isDriveConnected,
+  onSaveBlobToDrive,
+  onOpenDrive,
 }: AiPipelinePanelProps) {
   const [selectedAdminId, setSelectedAdminId] = useState<AiAdminId>('brief-planner');
   const [isRunningAll, setIsRunningAll] = useState(false);
@@ -390,6 +399,13 @@ export function AiPipelinePanel({
   const [editWarnings, setEditWarnings] = useState('');
   const [attachments, setAttachments] = useState<PipelineAttachment[]>([]);
   const [isProcessingFiles, setIsProcessingFiles] = useState(false);
+  const [showResetModal, setShowResetModal] = useState(false);
+  const [isSavingReportDrive, setIsSavingReportDrive] = useState(false);
+  const [reportNotice, setReportNotice] = useState<string | null>(null);
+  const [newProjectTitle, setNewProjectTitle] = useState('');
+  const [newProjectDivision, setNewProjectDivision] = useState('');
+  const [newProjectDuration, setNewProjectDuration] = useState('120 detik · 16:9');
+  const [newProjectError, setNewProjectError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -424,9 +440,69 @@ export function AiPipelinePanel({
   };
 
   const programTitle =
-    program === 'shisa-kanko'
+    pipeline.customTitle?.trim() ||
+    (program === 'shisa-kanko'
       ? 'Shisa Kanko Stockpile & Area Gudang — PT TTRI'
-      : '10 Larangan Divisi Inspeksi QM-GP — PT TTRI';
+      : '10 Larangan Divisi Inspeksi QM-GP — PT TTRI');
+
+  const activeDivisionLabel =
+    pipeline.customDivision?.trim() ||
+    (program === 'shisa-kanko' ? 'Stockpile & Area Gudang' : 'Divisi Inspeksi QM-GP');
+
+  const handleCreateNewProject = (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = newProjectTitle.trim();
+    const division = newProjectDivision.trim() || 'Divisi QM-GP PT TTRI';
+    if (!title) {
+      setNewProjectError('Masukkan judul proyek video terlebih dahulu.');
+      return;
+    }
+    setNewProjectError(null);
+    setPipelineError(null);
+    setReportNotice(null);
+    setAttachments([]);
+    setSelectedAdminId('brief-planner');
+    setIsEditingOutput(false);
+
+    onUpdatePipeline(program, (prev) => {
+      const resetRecords = { ...prev.records };
+      for (const admin of AI_ADMINS) {
+        resetRecords[admin.id] = {
+          adminId: admin.id,
+          status: 'idle',
+          output: null,
+          revisionNote: '',
+          errorMessage: null,
+          updatedAt: null,
+          runCount: 0,
+          manuallyEdited: false,
+        };
+      }
+      return {
+        ...prev,
+        customTitle: title,
+        customDivision: division,
+        targetDurationLabel: newProjectDuration,
+        brief: `Video sosialisasi "${title}" untuk ${division} PT TTRI dengan target durasi ${newProjectDuration}, menggunakan gaya visual modern ber-APD lengkap, narasi tegas dan jelas, serta subtitle ganda Indonesia & Mandarin.`,
+        customPrompt: '',
+        approvedForRender: false,
+        approvedAt: null,
+        records: resetRecords,
+        logs: [
+          makeLog(
+            prev.reviewerName.trim() || 'Administrator QM-GP',
+            'Proyek video baru dibuat',
+            `"${title}" (${division} · ${newProjectDuration}) siap diproses oleh 6 Admin AI.`,
+            'success'
+          ),
+        ],
+      };
+    });
+
+    setNewProjectTitle('');
+    setNewProjectDivision('');
+    setReportNotice(`Proyek baru "${title}" siap dijalankan oleh 6 Admin AI.`);
+  };
 
   const approvedCount = useMemo(
     () => AI_ADMINS.filter((a) => pipeline.records[a.id].status === 'approved').length,
@@ -843,58 +919,90 @@ export function AiPipelinePanel({
         </div>
       </div>
 
-      {/* Program Switcher & Production Brief */}
+      {/* Create New Video Project & Division Brief */}
       <section className="grid gap-4 lg:grid-cols-[300px_1fr]">
         <div className="flex flex-col justify-between gap-4 rounded-xl border border-slate-800 bg-[#0E151D] p-4">
-          <div>
-            <p className="text-xs font-semibold text-slate-300">Pilih Proyek Video</p>
-            <div className="mt-2.5 grid grid-cols-1 gap-2">
-              <button
-                type="button"
-                disabled={isRunningAll}
-                onClick={() => onProgramChange('shisa-kanko')}
-                className={`rounded-lg border px-3.5 py-2.5 text-left transition-colors ${
-                  program === 'shisa-kanko'
-                    ? 'border-emerald-500/70 bg-emerald-500/10 text-emerald-200'
-                    : 'border-slate-800 bg-[#0B1117] text-slate-300 hover:border-slate-600'
-                }`}
-              >
-                <div className="text-xs font-bold">Shisa Kanko Gudang</div>
-                <div className="mt-0.5 text-[11px] text-slate-400">Stockpile &amp; Area Produksi</div>
-              </button>
-              <button
-                type="button"
-                disabled={isRunningAll}
-                onClick={() => onProgramChange('larangan')}
-                className={`rounded-lg border px-3.5 py-2.5 text-left transition-colors ${
-                  program === 'larangan'
-                    ? 'border-teal-500/70 bg-teal-500/10 text-teal-200'
-                    : 'border-slate-800 bg-[#0B1117] text-slate-300 hover:border-slate-600'
-                }`}
-              >
-                <div className="text-xs font-bold">10 Larangan Inspeksi</div>
-                <div className="mt-0.5 text-[11px] text-slate-400">Divisi Inspeksi QM-GP</div>
-              </button>
+          <form onSubmit={handleCreateNewProject} className="space-y-3">
+            <div className="flex items-center gap-2">
+              <PlusCircle className="h-4 w-4 text-teal-400" />
+              <h2 className="text-xs font-bold text-white">Buat Proyek Video Baru</h2>
             </div>
-          </div>
 
-          <div className="grid grid-cols-3 gap-2 border-t border-slate-800 pt-3 text-center">
             <div>
-              <div className="text-sm font-bold text-white tabular-nums">{scenes.length}</div>
-              <div className="text-[11px] text-slate-400">Adegan</div>
+              <label htmlFor="new-project-title" className="text-[11px] font-medium text-slate-400">
+                Judul Proyek Video
+              </label>
+              <input
+                id="new-project-title"
+                type="text"
+                value={newProjectTitle}
+                onChange={(e) => {
+                  setNewProjectTitle(e.target.value);
+                  if (newProjectError) setNewProjectError(null);
+                }}
+                disabled={isRunningAll}
+                placeholder="Contoh: Sosialisasi K3 Crane"
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0B1117] px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-teal-400 focus:outline-none disabled:opacity-50"
+              />
             </div>
+
             <div>
-              <div className="text-sm font-bold text-white tabular-nums">
-                {readyAudioCount}/{scenes.length}
-              </div>
-              <div className="text-[11px] text-slate-400">Audio AI</div>
+              <label htmlFor="new-project-division" className="text-[11px] font-medium text-slate-400">
+                Divisi / Area
+              </label>
+              <input
+                id="new-project-division"
+                type="text"
+                value={newProjectDivision}
+                onChange={(e) => setNewProjectDivision(e.target.value)}
+                disabled={isRunningAll}
+                placeholder="Contoh: Divisi Produksi"
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0B1117] px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-teal-400 focus:outline-none disabled:opacity-50"
+              />
             </div>
+
             <div>
-              <div className="text-sm font-bold text-white tabular-nums">
-                {formatDuration(totalDurationSec)}
-              </div>
-              <div className="text-[11px] text-slate-400">Durasi</div>
+              <label htmlFor="new-project-duration" className="text-[11px] font-medium text-slate-400">
+                Target Durasi &amp; Format
+              </label>
+              <select
+                id="new-project-duration"
+                value={newProjectDuration}
+                onChange={(e) => setNewProjectDuration(e.target.value)}
+                disabled={isRunningAll}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0B1117] px-3 py-2 text-xs text-slate-100 focus:border-teal-400 focus:outline-none disabled:opacity-50"
+              >
+                <option value="60 detik · 16:9">60 detik · HD 16:9</option>
+                <option value="120 detik · 16:9">120 detik · HD 16:9</option>
+                <option value="180 detik · 16:9">180 detik · HD 16:9</option>
+              </select>
             </div>
+
+            {newProjectError && (
+              <p className="text-[11px] text-red-300">{newProjectError}</p>
+            )}
+
+            <button
+              type="submit"
+              disabled={isRunningAll}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-teal-500 px-3.5 py-2.5 text-xs font-bold text-slate-950 transition-colors hover:bg-teal-400 disabled:opacity-50"
+            >
+              <PlusCircle className="h-3.5 w-3.5" />
+              <span>Buat Proyek Video Baru</span>
+            </button>
+          </form>
+
+          <div className="border-t border-slate-800 pt-3">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              Proyek Aktif
+            </p>
+            <p className="mt-0.5 truncate text-xs font-bold text-slate-100" title={programTitle}>
+              {programTitle}
+            </p>
+            <p className="mt-0.5 truncate text-[11px] text-slate-400">
+              {activeDivisionLabel}
+              {pipeline.targetDurationLabel ? ` · ${pipeline.targetDurationLabel}` : ''}
+            </p>
           </div>
         </div>
 
@@ -906,10 +1014,7 @@ export function AiPipelinePanel({
             <button
               type="button"
               disabled={isRunningAll}
-              onClick={() => {
-                setAttachments([]);
-                onResetPipeline(program);
-              }}
+              onClick={() => setShowResetModal(true)}
               className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-400 transition-colors hover:text-slate-200"
             >
               <RotateCcw className="h-3 w-3" />
@@ -1526,6 +1631,151 @@ export function AiPipelinePanel({
                   <span>Setujui Semua &amp; Izinkan Render</span>
                 </button>
               )}
+
+              {completedCount > 0 && (
+                <div className="grid grid-cols-2 gap-2 border-t border-slate-800/80 pt-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const stamp = new Date().toISOString().slice(0, 10);
+                      const filename = `QM_GP_Studio_Laporan_${program}_${stamp}.txt`;
+                      const lines: string[] = [
+                        '==========================================================',
+                        'LAPORAN PROSEDUR & PERSETUJUAN PRODUKSI — QM-GP STUDIO',
+                        'PT Tsingjian Technology Research Indonesia (PT TTRI)',
+                        '==========================================================',
+                        `Program Video       : ${programTitle}`,
+                        `Status Persetujuan  : ${pipeline.approvedForRender ? 'DISETUJUI UNTUK RENDER & UNDUH' : 'MENUNGGU PERSETUJUAN'}`,
+                        `Penyetuju           : ${pipeline.reviewerName || 'Administrator QM-GP'}`,
+                        `Waktu Persetujuan   : ${pipeline.approvedAt ? new Date(pipeline.approvedAt).toLocaleString('id-ID') : '-'}`,
+                        `Tahap Disetujui     : ${approvedCount}/6`,
+                        `Info Teknis         : ${scenes.length} adegan | ${readyAudioCount}/${scenes.length} audio | ${formatDuration(totalDurationSec)} | Suara: ${voiceName}`,
+                        '',
+                        'BRIEF & ARAHAN PRODUKSI DIVISI:',
+                        pipeline.brief.trim() || DEFAULT_BRIEFS[program],
+                        ...(pipeline.customPrompt?.trim()
+                          ? ['', 'PROMPT TAMBAHAN ADMINISTRATOR:', pipeline.customPrompt.trim()]
+                          : []),
+                        ...(attachments.length > 0
+                          ? ['', 'LAMPIRAN REFERENSI:', ...attachments.map((a) => `- ${a.name} (${formatFileSize(a.sizeBytes)})`)]
+                          : []),
+                        '',
+                        '----------------------------------------------------------',
+                        'HASIL KERJA 6 ADMIN AI',
+                        '----------------------------------------------------------',
+                      ];
+                      for (const admin of AI_ADMINS) {
+                        const rec = pipeline.records[admin.id];
+                        lines.push('');
+                        lines.push(`[${admin.code}] ${admin.name} — ${admin.roleTitle}`);
+                        lines.push(`Status: ${STATUS_META[rec.status].label} | Putaran: #${rec.runCount}`);
+                        if (rec.revisionNote.trim()) {
+                          lines.push(`Catatan Revisi Admin: ${rec.revisionNote.trim()}`);
+                        }
+                        if (rec.output) {
+                          lines.push(`Ringkasan: ${rec.output.summary}`);
+                          if (rec.output.deliverables.length > 0) {
+                            lines.push('Keluaran:');
+                            rec.output.deliverables.forEach((d, i) => lines.push(`  ${i + 1}. ${d}`));
+                          }
+                          if (rec.output.warnings.length > 0) {
+                            lines.push('Catatan Risiko / Evaluasi:');
+                            rec.output.warnings.forEach((w) => lines.push(`  - ${w}`));
+                          }
+                          if (rec.output.checklist.length > 0) {
+                            lines.push('Checklist Verifikasi:');
+                            rec.output.checklist.forEach((c) => lines.push(`  [ ] ${c}`));
+                          }
+                          lines.push(`Tindak Lanjut: ${rec.output.nextAction}`);
+                        } else {
+                          lines.push('(Belum dijalankan)');
+                        }
+                      }
+                      const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = filename;
+                      a.style.display = 'none';
+                      document.body.appendChild(a);
+                      a.click();
+                      document.body.removeChild(a);
+                      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+                      setReportNotice(`Laporan "${filename}" berhasil diunduh.`);
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-2 text-[11px] font-semibold text-slate-100 hover:bg-slate-700 whitespace-nowrap"
+                  >
+                    <Download className="h-3.5 w-3.5 text-teal-400" />
+                    <span>Unduh Laporan</span>
+                  </button>
+                  {onSaveBlobToDrive && (
+                    <button
+                      type="button"
+                      disabled={isSavingReportDrive}
+                      onClick={async () => {
+                        if (!isDriveConnected) {
+                          onOpenDrive?.();
+                          return;
+                        }
+                        setIsSavingReportDrive(true);
+                        setReportNotice(null);
+                        setPipelineError(null);
+                        try {
+                          const stamp = new Date().toISOString().slice(0, 10);
+                          const filename = `QM_GP_Studio_Laporan_${program}_${stamp}.txt`;
+                          const lines: string[] = [
+                            'LAPORAN PROSEDUR & PERSETUJUAN PRODUKSI — QM-GP STUDIO',
+                            'PT Tsingjian Technology Research Indonesia (PT TTRI)',
+                            `Program: ${programTitle}`,
+                            `Status: ${pipeline.approvedForRender ? 'DISETUJUI' : 'MENUNGGU PERSETUJUAN'} (${approvedCount}/6)`,
+                            `Penyetuju: ${pipeline.reviewerName || 'Administrator QM-GP'}`,
+                            `Brief Divisi: ${pipeline.brief.trim() || DEFAULT_BRIEFS[program]}`,
+                            ...(pipeline.customPrompt?.trim()
+                              ? [`Prompt Tambahan: ${pipeline.customPrompt.trim()}`]
+                              : []),
+                            '',
+                          ];
+                          for (const admin of AI_ADMINS) {
+                            const rec = pipeline.records[admin.id];
+                            lines.push(`[${admin.code}] ${admin.name} (${STATUS_META[rec.status].label})`);
+                            if (rec.output) {
+                              lines.push(`Ringkasan: ${rec.output.summary}`);
+                              rec.output.deliverables.forEach((d, i) => lines.push(`  ${i + 1}. ${d}`));
+                              rec.output.warnings.forEach((w) => lines.push(`  ! ${w}`));
+                            }
+                            lines.push('');
+                          }
+                          const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+                          const msg = await onSaveBlobToDrive(filename, blob, 'text/plain');
+                          setReportNotice(msg);
+                        } catch (err) {
+                          setPipelineError(
+                            err instanceof Error
+                              ? err.message
+                              : 'Gagal menyimpan laporan ke Google Drive.'
+                          );
+                        } finally {
+                          setIsSavingReportDrive(false);
+                        }
+                      }}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-2 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/20 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {isSavingReportDrive ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Cloud className="h-3.5 w-3.5" />
+                      )}
+                      <span>{isDriveConnected ? 'Simpan Drive' : 'Koneksi Drive'}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {reportNotice && (
+                <p className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-200">
+                  {reportNotice}
+                </p>
+              )}
             </div>
           </div>
 
@@ -1579,6 +1829,44 @@ export function AiPipelinePanel({
           </div>
         </aside>
       </section>
+
+      {/* Safe Reset Confirmation Modal */}
+      {showResetModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-md rounded-xl border border-amber-500/40 bg-[#0E151D] p-5 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+              <div>
+                <h3 className="text-base font-bold text-white">Reset Alur Proyek?</h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
+                  Seluruh hasil evaluasi 6 Admin AI, lampiran referensi, catatan revisi, dan status persetujuan pada proyek <strong className="text-white">{programTitle}</strong> akan dikembalikan ke awal.
+                </p>
+              </div>
+            </div>
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowResetModal(false)}
+                className="rounded-lg border border-slate-700 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAttachments([]);
+                  setReportNotice(null);
+                  setShowResetModal(false);
+                  onResetPipeline(program);
+                }}
+                className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400"
+              >
+                Ya, Reset Proyek
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

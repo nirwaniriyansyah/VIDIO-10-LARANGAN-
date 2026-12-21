@@ -96,6 +96,10 @@ function loadInitialPipelines(): Record<ProgramId, ProductionPipelineState> {
       }
       defaults[pid] = {
         ...base,
+        customTitle: typeof saved.customTitle === 'string' ? saved.customTitle : undefined,
+        customDivision: typeof saved.customDivision === 'string' ? saved.customDivision : undefined,
+        targetDurationLabel:
+          typeof saved.targetDurationLabel === 'string' ? saved.targetDurationLabel : undefined,
         brief: typeof saved.brief === 'string' && saved.brief.trim() ? saved.brief : base.brief,
         customPrompt: typeof saved.customPrompt === 'string' ? saved.customPrompt : '',
         reviewerName:
@@ -932,6 +936,32 @@ export default function App() {
     setIsExporting(false);
   };
 
+  const handleSaveBlobToDrive = useCallback(
+    async (filename: string, blob: Blob, mimeType: string): Promise<string> => {
+      if (!driveToken || driveNeedsAuth) {
+        setActiveTab('drive');
+        throw new Error('Hubungkan Google Drive terlebih dahulu untuk menyimpan file.');
+      }
+      try {
+        const folder = await ensureStudioFolder(driveToken);
+        await uploadBlobToDrive(driveToken, {
+          name: filename,
+          blob,
+          mimeType,
+          parentId: folder.id,
+        });
+        return `File "${filename}" berhasil disimpan ke folder "${STUDIO_FOLDER_NAME}" di Google Drive.`;
+      } catch (err) {
+        if (err instanceof DriveApiError && err.status === 401) {
+          handleDriveAuthExpired('Sesi akses Google Drive berakhir. Silakan masuk kembali.');
+          throw new Error('Sesi Google Drive berakhir. Silakan masuk kembali di tab Google Drive.');
+        }
+        throw err;
+      }
+    },
+    [driveToken, driveNeedsAuth, handleDriveAuthExpired]
+  );
+
   const handleSaveExportedToDrive = async () => {
     if (!exportedVideo?.blob) return;
     if (!driveToken || driveNeedsAuth) {
@@ -942,25 +972,16 @@ export default function App() {
     setDriveSaveMessage(null);
     setDriveSaveError(null);
     try {
-      const folder = await ensureStudioFolder(driveToken);
-      await uploadBlobToDrive(driveToken, {
-        name: exportedVideo.filename,
-        blob: exportedVideo.blob,
-        mimeType: exportedVideo.extension === 'mp4' ? 'video/mp4' : 'video/webm',
-        parentId: folder.id,
-      });
-      setDriveSaveMessage(
-        `Video "${exportedVideo.filename}" berhasil disimpan ke folder "${STUDIO_FOLDER_NAME}" di Google Drive.`
+      const msg = await handleSaveBlobToDrive(
+        exportedVideo.filename,
+        exportedVideo.blob,
+        exportedVideo.extension === 'mp4' ? 'video/mp4' : 'video/webm'
       );
+      setDriveSaveMessage(msg);
     } catch (err) {
-      if (err instanceof DriveApiError && err.status === 401) {
-        handleDriveAuthExpired('Sesi akses Google Drive berakhir. Silakan masuk kembali.');
-        setDriveSaveError('Sesi Google Drive berakhir. Masuk kembali di tab Google Drive.');
-      } else {
-        setDriveSaveError(
-          err instanceof Error ? err.message : 'Gagal menyimpan video ke Google Drive.'
-        );
-      }
+      setDriveSaveError(
+        err instanceof Error ? err.message : 'Gagal menyimpan video ke Google Drive.'
+      );
     } finally {
       setIsSavingToDrive(false);
     }
@@ -1247,6 +1268,12 @@ export default function App() {
                 setActiveTab('export');
               }}
               onOpenPreview={() => setActiveTab('preview')}
+              isDriveConnected={Boolean(driveToken && !driveNeedsAuth)}
+              onSaveBlobToDrive={handleSaveBlobToDrive}
+              onOpenDrive={() => {
+                setIsPlaying(false);
+                setActiveTab('drive');
+              }}
             />
           )}
 
@@ -1639,7 +1666,16 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'presentation' && <PresentationPanel />}
+          {activeTab === 'presentation' && (
+            <PresentationPanel
+              isDriveConnected={Boolean(driveToken && !driveNeedsAuth)}
+              onSaveBlobToDrive={handleSaveBlobToDrive}
+              onOpenDrive={() => {
+                setIsPlaying(false);
+                setActiveTab('drive');
+              }}
+            />
+          )}
 
           {activeTab === 'export' && (
             <ExportPanel
@@ -1678,6 +1714,7 @@ export default function App() {
               driveSaveMessage={driveSaveMessage}
               driveSaveError={driveSaveError}
               onSaveExportedToDrive={handleSaveExportedToDrive}
+              onSaveBlobToDrive={handleSaveBlobToDrive}
               onOpenDrive={() => {
                 setIsPlaying(false);
                 setActiveTab('drive');
