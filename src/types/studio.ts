@@ -78,6 +78,76 @@ export interface SceneAudioClip {
 
 export type AudioStatus = 'idle' | 'generating' | 'ready' | 'error';
 
-export type ActiveTab = 'preview' | 'editor' | 'export';
+export type ActiveTab = 'pipeline' | 'preview' | 'editor' | 'presentation' | 'export' | 'drive';
 
 export type ProgramId = 'larangan' | 'shisa-kanko';
+
+export type AiAdminId =
+  | 'brief-planner'
+  | 'script-writer'
+  | 'visual-director'
+  | 'audio-director'
+  | 'qa-auditor'
+  | 'release-coordinator';
+
+export type AiAdminStatus =
+  | 'idle'
+  | 'running'
+  | 'review'
+  | 'revision_needed'
+  | 'approved'
+  | 'error';
+
+export interface AiAdminOutput {
+  summary: string;
+  deliverables: string[];
+  highlights: string[];
+  warnings: string[];
+  checklist: string[];
+  nextAction: string;
+}
+
+export interface AiAdminRecord {
+  adminId: AiAdminId;
+  status: AiAdminStatus;
+  output: AiAdminOutput | null;
+  revisionNote: string;
+  errorMessage: string | null;
+  updatedAt: string | null;
+  runCount: number;
+  manuallyEdited?: boolean;
+}
+
+export interface PipelineLogEntry {
+  id: string;
+  timestamp: string;
+  actor: string;
+  action: string;
+  detail: string;
+  tone: 'info' | 'success' | 'warning' | 'error';
+}
+
+export interface PipelineAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  kind: 'image' | 'video' | 'document';
+  sizeBytes: number;
+  base64Data?: string;
+  textContent?: string;
+  metaNote?: string;
+  previewUrl?: string;
+  isFramePreview?: boolean;
+}
+
+export interface ProductionPipelineState {
+  programId: ProgramId;
+  brief: string;
+  customPrompt?: string;
+  reviewerName: string;
+  approvedForRender: boolean;
+  approvedAt: string | null;
+  records: Record<AiAdminId, AiAdminRecord>;
+  logs: PipelineLogEntry[];
+}
+

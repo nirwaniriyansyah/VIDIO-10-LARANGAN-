@@ -4,6 +4,7 @@ import {
   Captions,
   ChevronLeft,
   ChevronRight,
+  Download,
   Film,
   Loader2,
   Maximize2,
@@ -13,10 +14,15 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import { AdaptScriptModal } from './components/AdaptScriptModal';
+import { AiPipelinePanel } from './components/AiPipelinePanel';
 import { ExportPanel, type ExportedVideoMeta } from './components/ExportPanel';
+import { GoogleDrivePanel } from './components/GoogleDrivePanel';
+import { PresentationPanel } from './components/PresentationPanel';
 import { SceneEditorPanel } from './components/SceneEditorPanel';
 import { SceneSidebar } from './components/SceneSidebar';
+import { AI_ADMINS, createInitialPipelineState } from './data/aiAdmins';
 import {
   COMPANY_LOGO_URL,
   DEFAULT_SCENES,
@@ -29,6 +35,7 @@ import type {
   AudioStatus,
   IconKey,
   PoseKey,
+  ProductionPipelineState,
   ProgramId,
   SceneAudioClip,
   SceneItem,
@@ -44,11 +51,68 @@ import {
   renderVideoFrame,
   resolveTimedCues,
 } from './utils/canvasRenderer';
+import {
+  clearDriveAccessToken,
+  initGoogleAuth,
+  signInWithGoogleDrive,
+  signOutGoogleDrive,
+} from './utils/googleAuth';
+import {
+  DriveApiError,
+  STUDIO_FOLDER_NAME,
+  ensureStudioFolder,
+  uploadBlobToDrive,
+} from './utils/googleDriveClient';
 import { GP3DSceneEngine } from './utils/scene3dEngine';
 import { type ExportFormat, type ExportProgress, exportVideo } from './utils/videoExporter';
 
 const STORAGE_KEY = 'pt_ttri_qmgp_studio_v4';
 const SHISA_STORAGE_KEY = 'pt_ttri_qmgp_shisa_v1';
+const PIPELINE_STORAGE_KEY = 'qmgp_studio_pipeline_v1';
+
+function loadInitialPipelines(): Record<ProgramId, ProductionPipelineState> {
+  const defaults: Record<ProgramId, ProductionPipelineState> = {
+    'shisa-kanko': createInitialPipelineState('shisa-kanko'),
+    larangan: createInitialPipelineState('larangan'),
+  };
+  try {
+    const raw = localStorage.getItem(PIPELINE_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<Record<ProgramId, ProductionPipelineState>>;
+    (['shisa-kanko', 'larangan'] as ProgramId[]).forEach((pid) => {
+      const saved = parsed[pid];
+      if (!saved || !saved.records) return;
+      const base = defaults[pid];
+      const mergedRecords = { ...base.records };
+      for (const admin of AI_ADMINS) {
+        const rec = saved.records[admin.id];
+        if (rec) {
+          mergedRecords[admin.id] = {
+            ...base.records[admin.id],
+            ...rec,
+            status: rec.status === 'running' ? (rec.output ? 'review' : 'idle') : rec.status,
+          };
+        }
+      }
+      defaults[pid] = {
+        ...base,
+        brief: typeof saved.brief === 'string' && saved.brief.trim() ? saved.brief : base.brief,
+        customPrompt: typeof saved.customPrompt === 'string' ? saved.customPrompt : '',
+        reviewerName:
+          typeof saved.reviewerName === 'string' && saved.reviewerName.trim()
+            ? saved.reviewerName
+            : base.reviewerName,
+        approvedForRender: Boolean(saved.approvedForRender),
+        approvedAt: saved.approvedAt || null,
+        records: mergedRecords,
+        logs: Array.isArray(saved.logs) ? saved.logs.slice(0, 30) : [],
+      };
+    });
+  } catch {
+    // Ignore storage errors
+  }
+  return defaults;
+}
 
 interface StoredState {
   scenes: SceneItem[];
@@ -129,13 +193,16 @@ function formatTimecode(sec: number): string {
 export default function App() {
   const initial = useMemo(() => loadInitialState(), []);
   const initialShisa = useMemo(() => loadInitialShisaScenes(), []);
+  const [pipelineStates, setPipelineStates] = useState<Record<ProgramId, ProductionPipelineState>>(
+    () => loadInitialPipelines()
+  );
   const [program, setProgram] = useState<ProgramId>('shisa-kanko');
   const [laranganScenes, setLaranganScenes] = useState<SceneItem[]>(initial.scenes);
   const [shisaScenes, setShisaScenes] = useState<SceneItem[]>(initialShisa);
   const scenes = program === 'shisa-kanko' ? shisaScenes : laranganScenes;
   const setScenes = program === 'shisa-kanko' ? setShisaScenes : setLaranganScenes;
   const [activeSceneId, setActiveSceneId] = useState<string>(initialShisa[0]?.id ?? 'sk-intro');
-  const [activeTab, setActiveTab] = useState<ActiveTab>('preview');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('pipeline');
   const [selectedVoice, setSelectedVoice] = useState<VoiceId>(initial.selectedVoice);
   const [showSubtitles, setShowSubtitles] = useState<boolean>(initial.showSubtitles);
 
@@ -161,6 +228,17 @@ export default function App() {
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportedVideo, setExportedVideo] = useState<ExportedVideoMeta | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
+
+  // Google Drive Auth & Upload State (in-memory token only)
+  const [driveUser, setDriveUser] = useState<User | null>(null);
+  const [driveToken, setDriveToken] = useState<string | null>(null);
+  const [isCheckingDriveAuth, setIsCheckingDriveAuth] = useState(true);
+  const [driveNeedsAuth, setDriveNeedsAuth] = useState(true);
+  const [isSigningInDrive, setIsSigningInDrive] = useState(false);
+  const [driveAuthNotice, setDriveAuthNotice] = useState<string | null>(null);
+  const [isSavingToDrive, setIsSavingToDrive] = useState(false);
+  const [driveSaveMessage, setDriveSaveMessage] = useState<string | null>(null);
+  const [driveSaveError, setDriveSaveError] = useState<string | null>(null);
 
   const [media, setMedia] = useState<LoadedMedia>({ poses: {}, logo: null, sceneBgs: {} });
   const [mediaLoaded, setMediaLoaded] = useState(false);
@@ -211,16 +289,114 @@ export default function App() {
 
   const currentGlobalSec = elapsedBeforeActiveSec + sceneTimeSec;
 
-  // Persist edited scripts & preferences
+  // Persist edited scripts, pipeline approvals & preferences
   useEffect(() => {
     try {
       const payload: StoredState = { scenes: laranganScenes, selectedVoice, showSubtitles };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
       localStorage.setItem(SHISA_STORAGE_KEY, JSON.stringify(shisaScenes));
+      localStorage.setItem(PIPELINE_STORAGE_KEY, JSON.stringify(pipelineStates));
     } catch {
       // Ignore quota errors
     }
-  }, [laranganScenes, shisaScenes, selectedVoice, showSubtitles]);
+  }, [laranganScenes, shisaScenes, selectedVoice, showSubtitles, pipelineStates]);
+
+  const handleUpdatePipeline = useCallback(
+    (
+      programId: ProgramId,
+      updater: (prev: ProductionPipelineState) => ProductionPipelineState
+    ) => {
+      setPipelineStates((prev) => ({
+        ...prev,
+        [programId]: updater(prev[programId]),
+      }));
+    },
+    []
+  );
+
+  const handleResetPipeline = useCallback((programId: ProgramId) => {
+    setPipelineStates((prev) => ({
+      ...prev,
+      [programId]: createInitialPipelineState(programId),
+    }));
+  }, []);
+
+  // Listen to Firebase Google Auth state (keeps access token strictly in memory)
+  useEffect(() => {
+    const unsubscribe = initGoogleAuth(
+      (signedInUser, accessToken) => {
+        setDriveUser(signedInUser);
+        setDriveToken(accessToken);
+        setDriveNeedsAuth(false);
+        setIsCheckingDriveAuth(false);
+      },
+      () => {
+        setDriveUser(null);
+        setDriveToken(null);
+        setDriveNeedsAuth(true);
+        setIsCheckingDriveAuth(false);
+      }
+    );
+    return unsubscribe;
+  }, []);
+
+  const handleDriveSignIn = useCallback(async () => {
+    setIsSigningInDrive(true);
+    setDriveAuthNotice(null);
+    try {
+      const result = await signInWithGoogleDrive();
+      setDriveUser(result.user);
+      setDriveToken(result.accessToken);
+      setDriveNeedsAuth(false);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Gagal menghubungkan akun Google Drive.';
+      setDriveAuthNotice(
+        msg.includes('popup') || msg.includes('cancelled')
+          ? 'Jendela masuk Google ditutup atau diblokir. Izinkan pop-up lalu coba kembali.'
+          : msg
+      );
+    } finally {
+      setIsSigningInDrive(false);
+    }
+  }, []);
+
+  const handleDriveSignOut = useCallback(async () => {
+    try {
+      await signOutGoogleDrive();
+    } finally {
+      setDriveUser(null);
+      setDriveToken(null);
+      setDriveNeedsAuth(true);
+    }
+  }, []);
+
+  const handleDriveAuthExpired = useCallback((message: string) => {
+    clearDriveAccessToken();
+    setDriveToken(null);
+    setDriveNeedsAuth(true);
+    setDriveAuthNotice(message);
+  }, []);
+
+  const buildProjectBackupBlob = useCallback(() => {
+    const stamp = new Date().toISOString().slice(0, 10);
+    const filename = `QM_GP_Studio_Backup_${stamp}.json`;
+    const payload = {
+      platform: 'QM-GP Studio — PT TTRI',
+      exportedAt: new Date().toISOString(),
+      selectedVoice,
+      showSubtitles,
+      programs: {
+        'shisa-kanko': shisaScenes,
+        larangan: laranganScenes,
+      },
+      pipelineStates,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json',
+    });
+    return { filename, blob };
+  }, [selectedVoice, showSubtitles, shisaScenes, laranganScenes, pipelineStates]);
 
   // Preload mascot imagery, logo, and all 11 detailed Shisa Kanko scene visuals
   useEffect(() => {
@@ -674,6 +850,13 @@ export default function App() {
   };
 
   const handleStartExport = async (scope: 'full' | 'single' = 'full') => {
+    if (!pipelineStates[program].approvedForRender) {
+      setExportError(
+        'Render kustom memerlukan persetujuan Administrator di tab Pipeline AI terlebih dahulu.'
+      );
+      setActiveTab('export');
+      return;
+    }
     setExportError(null);
     setIsPlaying(false);
     if (exportedVideo?.url) {
@@ -721,7 +904,10 @@ export default function App() {
         extension: result.extension,
         sizeBytes: result.sizeBytes,
         warning: result.warning,
+        blob: result.blob,
       });
+      setDriveSaveMessage(null);
+      setDriveSaveError(null);
 
       // Automatically trigger browser file download
       const a = document.createElement('a');
@@ -744,6 +930,40 @@ export default function App() {
   const handleCancelExport = () => {
     exportAbortRef.current?.abort();
     setIsExporting(false);
+  };
+
+  const handleSaveExportedToDrive = async () => {
+    if (!exportedVideo?.blob) return;
+    if (!driveToken || driveNeedsAuth) {
+      setActiveTab('drive');
+      return;
+    }
+    setIsSavingToDrive(true);
+    setDriveSaveMessage(null);
+    setDriveSaveError(null);
+    try {
+      const folder = await ensureStudioFolder(driveToken);
+      await uploadBlobToDrive(driveToken, {
+        name: exportedVideo.filename,
+        blob: exportedVideo.blob,
+        mimeType: exportedVideo.extension === 'mp4' ? 'video/mp4' : 'video/webm',
+        parentId: folder.id,
+      });
+      setDriveSaveMessage(
+        `Video "${exportedVideo.filename}" berhasil disimpan ke folder "${STUDIO_FOLDER_NAME}" di Google Drive.`
+      );
+    } catch (err) {
+      if (err instanceof DriveApiError && err.status === 401) {
+        handleDriveAuthExpired('Sesi akses Google Drive berakhir. Silakan masuk kembali.');
+        setDriveSaveError('Sesi Google Drive berakhir. Masuk kembali di tab Google Drive.');
+      } else {
+        setDriveSaveError(
+          err instanceof Error ? err.message : 'Gagal menyimpan video ke Google Drive.'
+        );
+      }
+    } finally {
+      setIsSavingToDrive(false);
+    }
   };
 
   const handleApplyAdaptedRules = (
@@ -858,6 +1078,12 @@ export default function App() {
   const activeAudioStatus = audioStatus[activeScene.id] ?? 'idle';
   const activeAudioError = audioErrors[activeScene.id];
   const readyCount = scenes.filter((s) => Boolean(audioClips[s.id])).length;
+  const activePipeline = pipelineStates[program];
+  const activeApprovedCount = AI_ADMINS.filter(
+    (a) => activePipeline.records[a.id].status === 'approved'
+  ).length;
+  const activeVoiceName =
+    VOICE_OPTIONS.find((v) => v.id === selectedVoice)?.name.split(' — ')[0] ?? selectedVoice;
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#0B1117] text-slate-100">
@@ -881,11 +1107,25 @@ export default function App() {
             />
           </div>
           <span className="font-display text-base font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
-            PT TTRI Studio
+            QM-GP Studio
           </span>
         </div>
 
-        <nav className="flex items-center gap-6 text-sm font-medium" aria-label="Navigasi utama">
+        <nav className="flex items-center gap-5 text-sm font-medium overflow-x-auto" aria-label="Navigasi utama">
+          <button
+            type="button"
+            onClick={() => {
+              setIsPlaying(false);
+              setActiveTab('pipeline');
+            }}
+            className={`border-b-2 py-4 transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'pipeline'
+                ? 'border-teal-400 text-white'
+                : 'border-transparent text-slate-400 hover:text-slate-100'
+            }`}
+          >
+            Pipeline AI
+          </button>
           <button
             type="button"
             onClick={() => setActiveTab('preview')}
@@ -915,6 +1155,20 @@ export default function App() {
             type="button"
             onClick={() => {
               setIsPlaying(false);
+              setActiveTab('presentation');
+            }}
+            className={`border-b-2 py-4 transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'presentation'
+                ? 'border-teal-400 text-white'
+                : 'border-transparent text-slate-400 hover:text-slate-100'
+            }`}
+          >
+            Slide PPTX
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setIsPlaying(false);
               setActiveTab('export');
             }}
             className={`border-b-2 py-4 transition-colors whitespace-nowrap shrink-0 ${
@@ -924,6 +1178,20 @@ export default function App() {
             }`}
           >
             Narasi &amp; Ekspor
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setIsPlaying(false);
+              setActiveTab('drive');
+            }}
+            className={`border-b-2 py-4 transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'drive'
+                ? 'border-teal-400 text-white'
+                : 'border-transparent text-slate-400 hover:text-slate-100'
+            }`}
+          >
+            Google Drive
           </button>
         </nav>
 
@@ -944,22 +1212,44 @@ export default function App() {
 
       {/* Main Workspace */}
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-        <div className="hidden lg:block lg:h-full">
-          <SceneSidebar
-            program={program}
-            onProgramChange={handleProgramChange}
-            scenes={scenes}
-            activeSceneId={activeScene.id}
-            audioClips={audioClips}
-            audioStatus={audioStatus}
-            onSelectScene={(id) => jumpToScene(id, isPlaying && activeTab === 'preview')}
-            onOpenAdaptModal={() => setIsAdaptModalOpen(true)}
-            onResetScenes={handleResetScenes}
-            isBatchGenerating={isBatchGenerating}
-          />
-        </div>
+        {activeTab !== 'presentation' && activeTab !== 'pipeline' && activeTab !== 'drive' && (
+          <div className="hidden lg:block lg:h-full">
+            <SceneSidebar
+              program={program}
+              onProgramChange={handleProgramChange}
+              scenes={scenes}
+              activeSceneId={activeScene.id}
+              audioClips={audioClips}
+              audioStatus={audioStatus}
+              onSelectScene={(id) => jumpToScene(id, isPlaying && activeTab === 'preview')}
+              onOpenAdaptModal={() => setIsAdaptModalOpen(true)}
+              onResetScenes={handleResetScenes}
+              isBatchGenerating={isBatchGenerating}
+            />
+          </div>
+        )}
 
         <main className="studio-scroll min-h-0 flex-1 overflow-y-auto bg-[#0B1117]">
+          {activeTab === 'pipeline' && (
+            <AiPipelinePanel
+              program={program}
+              onProgramChange={handleProgramChange}
+              scenes={scenes}
+              readyAudioCount={readyCount}
+              totalDurationSec={totalDurationSec}
+              voiceName={activeVoiceName}
+              showSubtitles={showSubtitles}
+              pipeline={activePipeline}
+              onUpdatePipeline={handleUpdatePipeline}
+              onResetPipeline={handleResetPipeline}
+              onOpenExport={() => {
+                setIsPlaying(false);
+                setActiveTab('export');
+              }}
+              onOpenPreview={() => setActiveTab('preview')}
+            />
+          )}
+
           {activeTab === 'preview' && (
             <div className="mx-auto flex max-w-5xl flex-col gap-5 p-5 lg:p-7">
               {/* Compact scene heading */}
@@ -978,6 +1268,22 @@ export default function App() {
                 </div>
 
                 <div className="flex items-center gap-2">
+                  <a
+                    href={
+                      program === 'shisa-kanko'
+                        ? '/videos/PT_TTRI_Shisa_Kanko_QM_GP.mp4'
+                        : '/videos/PT_TTRI_10_Larangan_QM_GP.mp4'
+                    }
+                    download={
+                      program === 'shisa-kanko'
+                        ? 'PT_TTRI_Shisa_Kanko_QM_GP.mp4'
+                        : 'PT_TTRI_10_Larangan_QM_GP.mp4'
+                    }
+                    className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 transition-colors hover:bg-emerald-400 whitespace-nowrap"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Unduh MP4</span>
+                  </a>
                   <button
                     type="button"
                     onClick={handleGenerateAllAudio}
@@ -1333,6 +1639,8 @@ export default function App() {
             />
           )}
 
+          {activeTab === 'presentation' && <PresentationPanel />}
+
           {activeTab === 'export' && (
             <ExportPanel
               scenes={scenes}
@@ -1355,6 +1663,40 @@ export default function App() {
               exportedVideo={exportedVideo}
               onStartExport={handleStartExport}
               onCancelExport={handleCancelExport}
+              approvalState={{
+                approvedForRender: activePipeline.approvedForRender,
+                approvedCount: activeApprovedCount,
+                reviewerName: activePipeline.reviewerName,
+                approvedAt: activePipeline.approvedAt,
+              }}
+              onOpenPipeline={() => {
+                setIsPlaying(false);
+                setActiveTab('pipeline');
+              }}
+              isDriveConnected={Boolean(driveToken && !driveNeedsAuth)}
+              isSavingToDrive={isSavingToDrive}
+              driveSaveMessage={driveSaveMessage}
+              driveSaveError={driveSaveError}
+              onSaveExportedToDrive={handleSaveExportedToDrive}
+              onOpenDrive={() => {
+                setIsPlaying(false);
+                setActiveTab('drive');
+              }}
+            />
+          )}
+
+          {activeTab === 'drive' && (
+            <GoogleDrivePanel
+              user={driveUser}
+              token={driveToken}
+              isCheckingAuth={isCheckingDriveAuth}
+              needsAuth={driveNeedsAuth}
+              isSigningIn={isSigningInDrive}
+              authNotice={driveAuthNotice}
+              onSignIn={handleDriveSignIn}
+              onSignOut={handleDriveSignOut}
+              onAuthExpired={handleDriveAuthExpired}
+              buildProjectBackupBlob={buildProjectBackupBlob}
             />
           )}
         </main>

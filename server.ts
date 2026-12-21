@@ -13,7 +13,7 @@ const app = express();
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '25mb' }));
 
 // Shared Gemini client for text & script structuring
 const ai = new GoogleGenAI({
@@ -322,6 +322,308 @@ app.post('/api/script/adapt', async (req, res) => {
     }
 
     res.json({ rules });
+  } catch (err) {
+    const { status, message } = extractApiError(err);
+    res.status(status).json({ error: message });
+  }
+});
+
+interface AdminPromptMeta {
+  title: string;
+  mission: string;
+  outputFocus: string;
+}
+
+const AI_ADMIN_PROMPTS: Record<string, AdminPromptMeta> = {
+  'brief-planner': {
+    title: 'Admin AI 01 — Perencana Brief & Kebijakan K3',
+    mission:
+      'Menyusun fondasi strategi dan brief produksi video edukasi K3 PT TTRI QM-GP Studio agar tepat sasaran bagi operator lapangan dan manajemen.',
+    outputFocus:
+      'deliverables berisi 3–5 poin objektif, target audiens, pesan kunci K3, dan ruang lingkup adegan.',
+  },
+  'script-writer': {
+    title: 'Admin AI 02 — Penulis Naskah & Dialog Dua Bahasa',
+    mission:
+      'Meninjau dan mengarahkan kualitas naskah narasi Bahasa Indonesia serta subtitle Mandarin (中文) agar ringkas, tegas, sopan, dan mudah dipahami.',
+    outputFocus:
+      'deliverables berisi evaluasi alur pembuka–inti–penutup serta contoh penyempurnaan kalimat kunci Indonesia/中文.',
+  },
+  'visual-director': {
+    title: 'Admin AI 03 — Pengarah Visual & Prompt 3D',
+    mission:
+      'Menetapkan arahan visual kartun 3D modern bergaya industrial Pixar-3D untuk PT TTRI, termasuk konsistensi maskot ber-APD, tata letak gudang modern, dan kesesuaian bentuk alat/penyangga aktual.',
+    outputFocus:
+      'deliverables berisi arahan prompt gambar/3D untuk adegan utama, konsistensi warna & APD, dan catatan framing 16:9.',
+  },
+  'audio-director': {
+    title: 'Admin AI 04 — Sutradara Audio & Voiceover',
+    mission:
+      'Mengatur strategi suara narator pemuda Indonesia yang energik & tegas (voice preset seperti Puck/Charon), tempo baca, penekanan larangan kritis, dan keseimbangan jeda subtitle.',
+    outputFocus:
+      'deliverables berisi arahan intonasi per bagian, estimasi durasi realistis, dan panduan sinkronisasi audio-visual.',
+  },
+  'qa-auditor': {
+    title: 'Admin AI 05 — Auditor Kualitas, K3 & Kepatuhan',
+    mission:
+      'Mengaudit secara objektif kesiapan naskah, visual, audio, kejelasan istilah K3, dan potensi salah tafsir sebelum masuk tahap rilis.',
+    outputFocus:
+      'deliverables berisi hasil audit tiap aspek (K3, konsistensi visual, naskah ganda, audio) dan warnings berisi hal nyata yang perlu dicek/direvisi Administrator.',
+  },
+  'release-coordinator': {
+    title: 'Admin AI 06 — Koordinator Rilis & Kesiapan Render',
+    mission:
+      'Menyusun paket final serah-terima produksi kepada Administrator QM-GP Studio untuk disetujui, dirender ke MP4 1280x720, dan didistribusikan ke TV pabrik/WhatsApp.',
+    outputFocus:
+      'deliverables berisi spesifikasi teknis ekspor, standar penamaan berkas, dan rencana distribusi internal.',
+  },
+};
+
+const ALLOWED_ADMIN_IDS = new Set(Object.keys(AI_ADMIN_PROMPTS));
+
+app.post('/api/ai-admins/step', async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(400).json({
+        error: 'API key Gemini belum terpasang. Periksa panel Settings > Secrets.',
+      });
+      return;
+    }
+
+    const body = req.body ?? {};
+    const adminId = typeof body.adminId === 'string' ? body.adminId.trim() : '';
+    if (!ALLOWED_ADMIN_IDS.has(adminId)) {
+      res.status(400).json({ error: 'ID Admin AI tidak dikenali.' });
+      return;
+    }
+
+    const programTitle =
+      typeof body.programTitle === 'string' && body.programTitle.trim()
+        ? body.programTitle.trim().slice(0, 140)
+        : 'Video Sosialisasi K3 QM-GP Studio';
+    const brief =
+      typeof body.brief === 'string' ? body.brief.trim().slice(0, 1800) : '';
+    const revisionNote =
+      typeof body.revisionNote === 'string' ? body.revisionNote.trim().slice(0, 1200) : '';
+    const voiceName =
+      typeof body.voiceName === 'string' ? body.voiceName.trim().slice(0, 60) : 'Puck';
+    const readyAudioCount = Number.isFinite(Number(body.readyAudioCount))
+      ? Math.max(0, Math.round(Number(body.readyAudioCount)))
+      : 0;
+    const totalDurationSec = Number.isFinite(Number(body.totalDurationSec))
+      ? Math.max(0, Math.round(Number(body.totalDurationSec)))
+      : 0;
+    const showSubtitles = Boolean(body.showSubtitles);
+
+    const rawScenes = Array.isArray(body.scenes) ? body.scenes.slice(0, 20) : [];
+    const sceneLines = rawScenes
+      .map((s: unknown, i: number) => {
+        const item = (s && typeof s === 'object' ? s : {}) as Record<string, unknown>;
+        const label = String(item.indexLabel ?? String(i + 1).padStart(2, '0')).slice(0, 10);
+        const title = String(item.title ?? '').trim().slice(0, 120);
+        const narration = String(item.narration ?? '').trim().slice(0, 220);
+        const hasZh = Boolean(item.hasZh);
+        const hasCustomVisual = Boolean(item.hasCustomVisual);
+        return `- [${label}] ${title} | zh:${hasZh ? 'ya' : 'tidak'} | visual:${hasCustomVisual ? 'khusus' : 'standar'} | narasi: "${narration}"`;
+      })
+      .join('\n');
+
+    const rawPrev = Array.isArray(body.previousOutputs) ? body.previousOutputs.slice(0, 6) : [];
+    const prevContext = rawPrev
+      .map((p: unknown) => {
+        const item = (p && typeof p === 'object' ? p : {}) as Record<string, unknown>;
+        const name = String(item.name ?? item.adminId ?? '').slice(0, 80);
+        const status = String(item.status ?? '').slice(0, 30);
+        const summary = String(item.summary ?? '').trim().slice(0, 360);
+        return summary ? `- ${name} (${status}): ${summary}` : '';
+      })
+      .filter(Boolean)
+      .join('\n');
+
+    const meta = AI_ADMIN_PROMPTS[adminId];
+    const customPrompt =
+      typeof body.customPrompt === 'string' ? body.customPrompt.trim().slice(0, 2400) : '';
+
+    const ALLOWED_IMG_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+    const ALLOWED_VIDEO_MIMES = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
+    const rawAttachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 6) : [];
+
+    type MediaBlock = {
+      type: 'image' | 'video' | 'document';
+      mime_type: string;
+      data: string;
+    };
+    const mediaBlocks: MediaBlock[] = [];
+    const attachmentSummaries: string[] = [];
+    const documentTexts: string[] = [];
+
+    for (const raw of rawAttachments) {
+      if (!raw || typeof raw !== 'object') continue;
+      const item = raw as Record<string, unknown>;
+      const name = String(item.name ?? 'lampiran').trim().slice(0, 140);
+      const mimeType = String(item.mimeType ?? '').trim().toLowerCase();
+      const base64Data = typeof item.base64Data === 'string' ? item.base64Data.trim() : '';
+      const textContent = typeof item.textContent === 'string' ? item.textContent.trim().slice(0, 12000) : '';
+      const metaNote = typeof item.metaNote === 'string' ? item.metaNote.trim().slice(0, 240) : '';
+      const isFramePreview = Boolean(item.isFramePreview);
+
+      if (base64Data && base64Data.length <= 12_000_000) {
+        if (ALLOWED_IMG_MIMES.has(mimeType)) {
+          mediaBlocks.push({ type: 'image', mime_type: mimeType, data: base64Data });
+          attachmentSummaries.push(
+            `- ${name} (${isFramePreview ? 'cuplikan frame video' : 'foto referensi'}, ${mimeType}${metaNote ? `; ${metaNote}` : ''})`
+          );
+          continue;
+        }
+        if (mimeType === 'application/pdf') {
+          mediaBlocks.push({ type: 'document', mime_type: 'application/pdf', data: base64Data });
+          attachmentSummaries.push(`- ${name} (dokumen PDF${metaNote ? `; ${metaNote}` : ''})`);
+          continue;
+        }
+        if (ALLOWED_VIDEO_MIMES.has(mimeType)) {
+          mediaBlocks.push({ type: 'video', mime_type: mimeType, data: base64Data });
+          attachmentSummaries.push(`- ${name} (video referensi ${mimeType}${metaNote ? `; ${metaNote}` : ''})`);
+          continue;
+        }
+      }
+
+      if (textContent) {
+        documentTexts.push(`[Isi Dokumen: ${name}]\n${textContent}`);
+        attachmentSummaries.push(`- ${name} (dokumen teks${metaNote ? `; ${metaNote}` : ''})`);
+      } else {
+        attachmentSummaries.push(
+          `- ${name} (file terlampir${metaNote ? `; ${metaNote}` : ''})`
+        );
+      }
+    }
+
+    const promptLines = [
+      `Program Video: ${programTitle}`,
+      `Brief & Arahan Produksi Divisi: ${brief || '(Belum diisi khusus)'}`,
+      customPrompt
+        ? `\nPROMPT TAMBAHAN ADMINISTRATOR (OPSIONAL — IKUTI BILA RELEVAN):\n"${customPrompt}"`
+        : '',
+      attachmentSummaries.length > 0
+        ? `\nLampiran Referensi Divisi (${attachmentSummaries.length} file):\n${attachmentSummaries.join('\n')}`
+        : '',
+      documentTexts.length > 0 ? `\n${documentTexts.join('\n\n')}` : '',
+      `\nStatus Teknis Saat Ini: ${rawScenes.length} adegan, ${readyAudioCount}/${rawScenes.length} audio narasi siap, estimasi durasi ${totalDurationSec} detik, suara: ${voiceName}, subtitle ganda: ${showSubtitles ? 'aktif' : 'nonaktif'}.`,
+      '',
+      'Daftar Adegan Aktual:',
+      sceneLines || '- (Tidak ada daftar adegan dikirim)',
+      prevContext ? `\nRingkasan Hasil Admin AI Sebelumnya:\n${prevContext}` : '',
+      revisionNote
+        ? `\nINSTRUKSI REVISI DARI ADMINISTRATOR (WAJIB DITINDAKLANJUTI SECARA SPESIFIK):\n"${revisionNote}"`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const interactionInput =
+      mediaBlocks.length > 0
+        ? [...mediaBlocks, { type: 'text' as const, text: promptLines }]
+        : promptLines;
+
+    const runInteraction = async () =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        system_instruction: [
+          `Anda adalah ${meta.title} pada platform produksi video perusahaan **QM-GP Studio** milik PT Tsingjian Technology Research Indonesia (PT TTRI).`,
+          `Tugas utama: ${meta.mission}`,
+          `Fokus keluaran: ${meta.outputFocus}`,
+          'Aturan wajib:',
+          '1. Gunakan Bahasa Indonesia profesional, lugas, praktis, dan langsung merujuk pada data adegan/brief/prompt/lampiran aktual yang diberikan.',
+          '2. Jika ada lampiran foto, frame video, atau dokumen referensi, jadikan acuan nyata (sebutkan detail penting yang terlihat/terbaca).',
+          '3. Jangan mengarang angka skor persentase palsu, metrik server fiktif, atau klaim fitur yang tidak ada.',
+          '4. Bila ada instruksi revisi dari Administrator, jelaskan dengan tegas penyesuaian apa yang sudah diperbarui.',
+          '5. Isi SELURUH properti JSON secara lengkap dan nyata (dilarang mengisi "..." atau array kosong pada deliverables/highlights/checklist).',
+        ].join('\n'),
+        input: interactionInput,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              summary: {
+                type: 'string',
+                description: 'Ringkasan eksekutif 2-3 kalimat padat yang merujuk data aktual.',
+              },
+              deliverables: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'Minimal 3 hingga 5 butir keluaran prosedur konkret sesuai peran Admin AI.',
+              },
+              highlights: {
+                type: 'array',
+                items: { type: 'string' },
+                description: '2-3 kekuatan atau hal yang sudah siap.',
+              },
+              warnings: {
+                type: 'array',
+                items: { type: 'string' },
+                description: '0-4 risiko atau catatan evaluasi jujur untuk dicek Administrator.',
+              },
+              checklist: {
+                type: 'array',
+                items: { type: 'string' },
+                description: '3-4 butir checklist verifikasi bagi Administrator.',
+              },
+              nextAction: {
+                type: 'string',
+                description: '1 kalimat tindak lanjut singkat.',
+              },
+            },
+            required: ['summary', 'deliverables', 'highlights', 'warnings', 'checklist', 'nextAction'],
+          },
+        },
+        store: false,
+      });
+
+    const toList = (val: unknown, max: number) =>
+      Array.isArray(val)
+        ? val
+            .map((v) => String(v ?? '').trim())
+            .filter(Boolean)
+            .slice(0, max)
+        : [];
+
+    let parsed: Record<string, unknown> | null = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const interaction = await runInteraction();
+      const jsonText = interaction.output_text?.trim();
+      if (!jsonText) continue;
+      const candidate = JSON.parse(jsonText) as Record<string, unknown>;
+      const candSummary = String(candidate.summary ?? '').trim();
+      const candDeliverables = toList(candidate.deliverables, 6);
+      if (candSummary && candSummary !== '...' && candDeliverables.length > 0) {
+        parsed = candidate;
+        break;
+      }
+      if (!parsed) parsed = candidate;
+    }
+
+    if (!parsed) {
+      res.status(502).json({ error: `${meta.title} tidak mengembalikan hasil terstruktur.` });
+      return;
+    }
+
+    const output = {
+      summary: String(parsed.summary ?? '').trim() || 'Analisis selesai tanpa ringkasan.',
+      deliverables: toList(parsed.deliverables, 6),
+      highlights: toList(parsed.highlights, 5),
+      warnings: toList(parsed.warnings, 5),
+      checklist: toList(parsed.checklist, 6),
+      nextAction:
+        String(parsed.nextAction ?? '').trim() ||
+        'Silakan evaluasi hasil ini lalu setujui atau ajukan revisi.',
+    };
+
+    res.json({
+      adminId,
+      output,
+      updatedAt: new Date().toISOString(),
+    });
   } catch (err) {
     const { status, message } = extractApiError(err);
     res.status(status).json({ error: message });
@@ -680,6 +982,21 @@ app.post('/api/export/mp4', (req, res) => {
 });
 
 async function startServer() {
+  const videosDir = isProduction
+    ? path.resolve(process.cwd(), 'dist/videos')
+    : path.resolve(process.cwd(), 'public/videos');
+  app.use(
+    '/videos',
+    express.static(videosDir, {
+      setHeaders: (res, filePath) => {
+        if (filePath.toLowerCase().endsWith('.mp4')) {
+          res.setHeader('Content-Type', 'video/mp4');
+          res.setHeader('Accept-Ranges', 'bytes');
+        }
+      },
+    })
+  );
+
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -701,7 +1018,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`PT TTRI QM-GP Studio running on http://localhost:${PORT}`);
+    console.log(`QM-GP Studio running on http://localhost:${PORT}`);
   });
 }
 

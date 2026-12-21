@@ -1,7 +1,25 @@
-import { CheckCircle2, Download, Film, Loader2, Mic, StopCircle, Video } from 'lucide-react';
+import { useState } from 'react';
+import { Check, CheckCircle2, Cloud, Copy, Download, Film, Loader2, Lock, Mic, ShieldCheck, StopCircle, Video } from 'lucide-react';
 import { VOICE_OPTIONS } from '../data/defaultScenes';
 import type { SceneAudioClip, SceneItem, VoiceId } from '../types/studio';
 import type { ExportFormat, ExportProgress } from '../utils/videoExporter';
+
+const READY_VIDEOS = [
+  {
+    id: 'larangan',
+    title: '10 Larangan Divisi Inspeksi QM-GP',
+    meta: '12 Adegan · HD 1280×720 · 03:37 · 5.6 MB · MP4',
+    filename: 'PT_TTRI_10_Larangan_QM_GP.mp4',
+    path: '/videos/PT_TTRI_10_Larangan_QM_GP.mp4',
+  },
+  {
+    id: 'shisa-kanko',
+    title: 'Shisa Kanko Stockpile & Area Gudang',
+    meta: '11 Adegan · HD 1280×720 · 03:12 · 5.5 MB · MP4',
+    filename: 'PT_TTRI_Shisa_Kanko_QM_GP.mp4',
+    path: '/videos/PT_TTRI_Shisa_Kanko_QM_GP.mp4',
+  },
+] as const;
 
 export interface ExportedVideoMeta {
   url: string;
@@ -9,6 +27,7 @@ export interface ExportedVideoMeta {
   extension: 'mp4' | 'webm';
   sizeBytes: number;
   warning?: string;
+  blob?: Blob;
 }
 
 interface ExportPanelProps {
@@ -32,6 +51,19 @@ interface ExportPanelProps {
   exportedVideo: ExportedVideoMeta | null;
   onStartExport: (scope: 'full' | 'single') => void;
   onCancelExport: () => void;
+  approvalState?: {
+    approvedForRender: boolean;
+    approvedCount: number;
+    reviewerName: string;
+    approvedAt: string | null;
+  };
+  onOpenPipeline?: () => void;
+  isDriveConnected?: boolean;
+  isSavingToDrive?: boolean;
+  driveSaveMessage?: string | null;
+  driveSaveError?: string | null;
+  onSaveExportedToDrive?: () => void;
+  onOpenDrive?: () => void;
 }
 
 function formatTotalDuration(seconds: number): string {
@@ -67,7 +99,30 @@ export function ExportPanel({
   exportedVideo,
   onStartExport,
   onCancelExport,
+  approvalState,
+  onOpenPipeline,
+  isDriveConnected,
+  isSavingToDrive,
+  driveSaveMessage,
+  driveSaveError,
+  onSaveExportedToDrive,
+  onOpenDrive,
 }: ExportPanelProps) {
+  const isApproved = approvalState ? approvalState.approvedForRender : true;
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+
+  const handleCopyLink = async (id: string, path: string) => {
+    const fullUrl = `${origin}${path}`;
+    try {
+      await navigator.clipboard.writeText(fullUrl);
+      setCopiedId(id);
+      window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 2200);
+    } catch {
+      // Fallback selection handled via visible read-only link
+    }
+  };
+
   const readyCount = scenes.filter((s) => Boolean(audioClips[s.id])).length;
   const totalSec = scenes.reduce((acc, s) => {
     const clip = audioClips[s.id];
@@ -93,11 +148,109 @@ export function ExportPanel({
         </p>
       </div>
 
-      {/* Step 1: Export & Download Video (prominently placed at top) */}
+      {/* Instant Direct Download Links for Both Completed Videos */}
+      <section className="rounded-xl border border-emerald-500/35 bg-[#0E151D] p-6">
+        <div>
+          <h3 className="text-base font-bold text-slate-100">Link Download Langsung (Video Siap Pakai)</h3>
+          <p className="mt-1 text-xs text-slate-400">
+            Kedua video sudah selesai dirender dalam format MP4 (H.264/AAC) lengkap dengan narasi AI dan subtitle dua bahasa — siap langsung diunduh atau dibagikan tanpa menunggu proses render.
+          </p>
+        </div>
+
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          {READY_VIDEOS.map((vid) => {
+            const fullUrl = `${origin}${vid.path}`;
+            const isCopied = copiedId === vid.id;
+            return (
+              <div
+                key={vid.id}
+                className="flex flex-col justify-between gap-3 rounded-lg border border-slate-700/80 bg-[#0B1117] p-4"
+              >
+                <div>
+                  <h4 className="text-sm font-bold text-white">{vid.title}</h4>
+                  <p className="mt-0.5 text-[11px] text-slate-400 tabular-nums">{vid.meta}</p>
+                  <p className="mt-2 truncate rounded bg-slate-900 px-2.5 py-1.5 font-mono text-[10px] text-teal-300 select-all">
+                    {fullUrl}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={vid.path}
+                    download={vid.filename}
+                    className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 transition-colors hover:bg-emerald-400 whitespace-nowrap"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Unduh MP4</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyLink(vid.id, vid.path)}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-100 transition-colors hover:bg-slate-700 whitespace-nowrap"
+                  >
+                    {isCopied ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        <span className="text-emerald-300">Tersalin</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5 text-slate-300" />
+                        <span>Salin Link</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Step 1: Custom Render & Download Video */}
       <section className="rounded-xl border border-slate-700/90 bg-[#0E151D] p-6">
+        {approvalState && (
+          <div
+            className={`mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 text-xs ${
+              approvalState.approvedForRender
+                ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                : 'border-amber-500/35 bg-amber-500/10 text-amber-100'
+            }`}
+          >
+            <div className="flex items-start gap-2.5">
+              {approvalState.approvedForRender ? (
+                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+              ) : (
+                <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+              )}
+              <div>
+                <p className="font-semibold text-white">
+                  {approvalState.approvedForRender
+                    ? `Disetujui Administrator (${approvalState.reviewerName || 'Administrator QM-GP'})`
+                    : `Menunggu Persetujuan Administrator (${approvalState.approvedCount}/6 tahap disetujui)`}
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-300">
+                  {approvalState.approvedForRender
+                    ? 'Seluruh prosedur 6 Admin AI telah disetujui. Render kustom & unduh video aktif.'
+                    : 'Selesaikan evaluasi & persetujuan di tab Pipeline AI terlebih dahulu untuk membuka render kustom.'}
+                </p>
+              </div>
+            </div>
+            {onOpenPipeline && (
+              <button
+                type="button"
+                onClick={onOpenPipeline}
+                className="rounded-lg border border-slate-600 bg-slate-900/80 px-3 py-1.5 text-[11px] font-semibold text-slate-100 transition-colors hover:bg-slate-800 whitespace-nowrap"
+              >
+                {approvalState.approvedForRender ? 'Tinjau Pipeline AI' : 'Buka Pipeline AI'}
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <h3 className="text-base font-bold text-slate-100">01. Render &amp; Unduh File Video</h3>
+            <h3 className="text-base font-bold text-slate-100">01. Render Ulang / Ekspor Kustom</h3>
             <p className="mt-1 text-xs text-slate-400 tabular-nums">
               1280 × 720 (HD 16:9) · 30 fps · Durasi penuh {formatTotalDuration(totalSec)} · {readyCount}/{scenes.length} audio siap
             </p>
@@ -118,8 +271,8 @@ export function ExportPanel({
                 <button
                   type="button"
                   onClick={() => onStartExport('single')}
-                  disabled={isBatchGenerating}
-                  className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-4 py-2.5 text-xs font-semibold text-slate-100 transition-colors hover:bg-slate-700 disabled:opacity-50 whitespace-nowrap"
+                  disabled={isBatchGenerating || !isApproved}
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-4 py-2.5 text-xs font-semibold text-slate-100 transition-colors hover:bg-slate-700 disabled:opacity-45 whitespace-nowrap"
                 >
                   <Video className="h-3.5 w-3.5 text-teal-400" />
                   <span>Ekspor {activeSceneLabel} ({formatTotalDuration(activeSceneSec)})</span>
@@ -127,8 +280,8 @@ export function ExportPanel({
                 <button
                   type="button"
                   onClick={() => onStartExport('full')}
-                  disabled={isBatchGenerating}
-                  className="inline-flex items-center gap-2 rounded-lg bg-teal-500 px-5 py-2.5 text-xs font-bold text-slate-950 transition-colors hover:bg-teal-400 disabled:opacity-50 whitespace-nowrap"
+                  disabled={isBatchGenerating || !isApproved}
+                  className="inline-flex items-center gap-2 rounded-lg bg-teal-500 px-5 py-2.5 text-xs font-bold text-slate-950 transition-colors hover:bg-teal-400 disabled:opacity-45 whitespace-nowrap"
                 >
                   <Film className="h-3.5 w-3.5" />
                   <span>Ekspor Full {exportFormat.toUpperCase()} ({scenes.length} Adegan)</span>
@@ -232,15 +385,48 @@ export function ExportPanel({
                   {exportedVideo.filename} · {formatBytes(exportedVideo.sizeBytes)}
                 </p>
               </div>
-              <a
-                href={exportedVideo.url}
-                download={exportedVideo.filename}
-                className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 transition-colors hover:bg-emerald-400 whitespace-nowrap"
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span>Unduh Video (.{exportedVideo.extension})</span>
-              </a>
+              <div className="flex flex-wrap items-center gap-2">
+                {onSaveExportedToDrive && exportedVideo.blob && (
+                  <button
+                    type="button"
+                    disabled={isSavingToDrive}
+                    onClick={isDriveConnected ? onSaveExportedToDrive : onOpenDrive}
+                    className="inline-flex items-center gap-2 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3.5 py-2 text-xs font-semibold text-sky-200 transition-colors hover:bg-sky-500/25 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {isSavingToDrive ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Cloud className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {isSavingToDrive
+                        ? 'Menyimpan ke Drive…'
+                        : isDriveConnected
+                          ? 'Simpan ke Google Drive'
+                          : 'Hubungkan Google Drive'}
+                    </span>
+                  </button>
+                )}
+                <a
+                  href={exportedVideo.url}
+                  download={exportedVideo.filename}
+                  className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 transition-colors hover:bg-emerald-400 whitespace-nowrap"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Unduh Video (.{exportedVideo.extension})</span>
+                </a>
+              </div>
             </div>
+            {driveSaveMessage && (
+              <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-200">
+                {driveSaveMessage}
+              </div>
+            )}
+            {driveSaveError && (
+              <div className="rounded-lg border border-red-500/35 bg-red-500/10 px-3.5 py-2 text-xs text-red-200">
+                {driveSaveError}
+              </div>
+            )}
             {exportedVideo.warning && (
               <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200">
                 {exportedVideo.warning}
