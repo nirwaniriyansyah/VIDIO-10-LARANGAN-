@@ -80,7 +80,19 @@ export type AudioStatus = 'idle' | 'generating' | 'ready' | 'error';
 
 export type ActiveTab = 'pipeline' | 'preview' | 'editor' | 'presentation' | 'export' | 'drive';
 
-export type ProgramId = 'larangan' | 'shisa-kanko';
+export type BuiltInProgramId = 'larangan' | 'shisa-kanko';
+export type ProgramId = string;
+
+export interface StudioProject {
+  id: string;
+  title: string;
+  division: string;
+  targetDurationLabel: string;
+  brief: string;
+  createdAt: string;
+  updatedAt: string;
+  scenes: SceneItem[];
+}
 
 export type AiAdminId =
   | 'brief-planner'
@@ -150,6 +162,8 @@ export interface ProductionPipelineState {
   reviewerName: string;
   approvedForRender: boolean;
   approvedAt: string | null;
+  videoReviewed?: boolean;
+  videoReviewedAt?: string | null;
   records: Record<AiAdminId, AiAdminRecord>;
   logs: PipelineLogEntry[];
 }

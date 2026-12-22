@@ -162,7 +162,7 @@ function logClientApiError(info: {
   message: string;
   snippet?: string;
 }) {
-  console.error('[QM-GP API]', {
+  const payload = {
     url: info.url,
     status: info.status,
     contentType: info.contentType || 'unknown',
@@ -170,7 +170,12 @@ function logClientApiError(info: {
     attempt: info.attempt,
     message: redactPotentialSecrets(info.message),
     ...(info.snippet ? { snippet: redactPotentialSecrets(info.snippet).slice(0, 180) } : {}),
-  });
+  };
+  if (info.status === 429) {
+    console.warn('[QM-GP API]', payload);
+  } else {
+    console.error('[QM-GP API]', payload);
+  }
 }
 
 function delayWithAbort(ms: number, signal?: AbortSignal): Promise<void> {

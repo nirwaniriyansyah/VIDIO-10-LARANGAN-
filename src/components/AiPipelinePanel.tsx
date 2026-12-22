@@ -37,11 +37,21 @@ import type {
   ProductionPipelineState,
   ProgramId,
   SceneItem,
+  StudioProject,
 } from '../types/studio';
 
 interface AiPipelinePanelProps {
   program: ProgramId;
-  onProgramChange: (program: ProgramId) => void;
+  activeProjectTitle?: string;
+  isBuiltInProgram: boolean;
+  onCreateProject: (input: {
+    title: string;
+    division: string;
+    targetDurationLabel: string;
+    brief: string;
+    attachments: PipelineAttachment[];
+  }) => Promise<{ project: StudioProject; usedFallback: boolean; notice: string }>;
+  onRegenerateScenes: (attachments: PipelineAttachment[]) => Promise<void>;
   scenes: SceneItem[];
   readyAudioCount: number;
   totalDurationSec: number;
@@ -375,7 +385,10 @@ async function processPipelineAttachment(file: File): Promise<PipelineAttachment
 
 export function AiPipelinePanel({
   program,
-  onProgramChange,
+  activeProjectTitle,
+  isBuiltInProgram,
+  onCreateProject,
+  onRegenerateScenes,
   scenes,
   readyAudioCount,
   totalDurationSec,
@@ -406,6 +419,9 @@ export function AiPipelinePanel({
   const [newProjectTitle, setNewProjectTitle] = useState('');
   const [newProjectDivision, setNewProjectDivision] = useState('');
   const [newProjectDuration, setNewProjectDuration] = useState('120 detik · 16:9');
+  const [newProjectBrief, setNewProjectBrief] = useState('');
+  const [isCreatingProject, setIsCreatingProject] = useState(false);
+  const [isRegeneratingScenes, setIsRegeneratingScenes] = useState(false);
   const [newProjectError, setNewProjectError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -441,72 +457,77 @@ export function AiPipelinePanel({
   };
 
   const programTitle =
+    activeProjectTitle?.trim() ||
     pipeline.customTitle?.trim() ||
     (program === 'shisa-kanko'
       ? 'Shisa Kanko Stockpile & Area Gudang — PT TTRI'
       : '10 Larangan Divisi Inspeksi QM-GP — PT TTRI');
 
-  const activeDivisionLabel =
-    pipeline.customDivision?.trim() ||
-    (program === 'shisa-kanko' ? 'Stockpile & Area Gudang' : 'Divisi Inspeksi QM-GP');
-
-  const handleCreateNewProject = (e: React.FormEvent) => {
+  const handleCreateNewProject = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isCreatingProject || isRunningAll) return;
     const title = newProjectTitle.trim();
     const division = newProjectDivision.trim() || 'Divisi QM-GP PT TTRI';
-    if (!title) {
-      setNewProjectError('Masukkan judul proyek video terlebih dahulu.');
+    if (title.length < 3) {
+      setNewProjectError('Masukkan judul proyek video minimal 3 karakter.');
       return;
     }
     setNewProjectError(null);
     setPipelineError(null);
     setReportNotice(null);
-    setAttachments([]);
-    setSelectedAdminId('brief-planner');
-    setIsEditingOutput(false);
-
-    onUpdatePipeline(program, (prev) => {
-      const resetRecords = { ...prev.records };
-      for (const admin of AI_ADMINS) {
-        resetRecords[admin.id] = {
-          adminId: admin.id,
-          status: 'idle',
-          output: null,
-          revisionNote: '',
-          errorMessage: null,
-          updatedAt: null,
-          runCount: 0,
-          manuallyEdited: false,
-        };
-      }
-      return {
-        ...prev,
-        customTitle: title,
-        customDivision: division,
+    setIsCreatingProject(true);
+    try {
+      const result = await onCreateProject({
+        title,
+        division,
         targetDurationLabel: newProjectDuration,
-        brief: `Video sosialisasi "${title}" untuk ${division} PT TTRI dengan target durasi ${newProjectDuration}, menggunakan gaya visual modern ber-APD lengkap, narasi tegas dan jelas, serta subtitle ganda Indonesia & Mandarin.`,
-        customPrompt: '',
-        approvedForRender: false,
-        approvedAt: null,
-        records: resetRecords,
-        logs: [
-          makeLog(
-            prev.reviewerName.trim() || 'Administrator QM-GP',
-            'Proyek video baru dibuat',
-            `"${title}" (${division} · ${newProjectDuration}) siap diproses oleh 6 Admin AI.`,
-            'success'
-          ),
-        ],
-      };
-    });
+        brief: newProjectBrief.trim(),
+        attachments,
+      });
+      setSelectedAdminId('brief-planner');
+      setIsEditingOutput(false);
+      setNewProjectTitle('');
+      setNewProjectDivision('');
+      setNewProjectBrief('');
+      setAttachments([]);
+      if (result.usedFallback) {
+        setPipelineError(result.notice);
+      } else {
+        setReportNotice(result.notice);
+      }
+    } catch (err) {
+      setNewProjectError(
+        err instanceof Error ? err.message : 'Gagal membuat proyek video baru.'
+      );
+    } finally {
+      setIsCreatingProject(false);
+    }
+  };
 
-    setNewProjectTitle('');
-    setNewProjectDivision('');
-    setReportNotice(`Proyek baru "${title}" siap dijalankan oleh 6 Admin AI.`);
+  const handleRegenerateCurrentScenes = async () => {
+    if (isBuiltInProgram || isRegeneratingScenes || isRunningAll) return;
+    setPipelineError(null);
+    setReportNotice(null);
+    setIsRegeneratingScenes(true);
+    try {
+      await onRegenerateScenes(attachments);
+      setReportNotice(`Adegan proyek "${programTitle}" berhasil disusun ulang oleh AI.`);
+    } catch (err) {
+      setPipelineError(
+        err instanceof Error ? err.message : 'Gagal menyusun ulang adegan dengan AI.'
+      );
+    } finally {
+      setIsRegeneratingScenes(false);
+    }
   };
 
   const approvedCount = useMemo(
-    () => AI_ADMINS.filter((a) => pipeline.records[a.id].status === 'approved').length,
+    () =>
+      AI_ADMINS.filter(
+        (a) =>
+          Boolean(pipeline.records[a.id].output) &&
+          pipeline.records[a.id].status === 'approved'
+      ).length,
     [pipeline.records]
   );
 
@@ -558,6 +579,8 @@ export function AiPipelinePanel({
       ...prev,
       approvedForRender: false,
       approvedAt: null,
+      videoReviewed: false,
+      videoReviewedAt: null,
       records: {
         ...prev.records,
         [adminId]: {
@@ -641,6 +664,8 @@ export function AiPipelinePanel({
         ...prev,
         approvedForRender: false,
         approvedAt: null,
+        videoReviewed: false,
+        videoReviewedAt: null,
         records: {
           ...prev.records,
           [adminId]: nextRecord,
@@ -706,6 +731,8 @@ export function AiPipelinePanel({
       ...prev,
       approvedForRender: false,
       approvedAt: null,
+      videoReviewed: false,
+      videoReviewedAt: null,
       logs: [
         makeLog(
           prev.reviewerName || 'Administrator QM-GP',
@@ -746,31 +773,43 @@ export function AiPipelinePanel({
 
   const handleSetStatus = (adminId: AiAdminId, status: AiAdminStatus) => {
     const def = AI_ADMIN_MAP[adminId];
+    const currentRec = pipeline.records[adminId];
+    if (status === 'approved' && !currentRec.output) {
+      setPipelineError(
+        `${def.name} belum selesai diproses. Jalankan Admin ini terlebih dahulu sebelum menyetujui.`
+      );
+      return;
+    }
+    setPipelineError(null);
     onUpdatePipeline(program, (prev) => {
+      const targetRec = prev.records[adminId];
+      if (status === 'approved' && !targetRec.output) return prev;
       const nextRecords: Record<AiAdminId, AiAdminRecord> = {
         ...prev.records,
         [adminId]: {
-          ...prev.records[adminId],
+          ...targetRec,
           status,
           updatedAt: new Date().toISOString(),
         },
       };
-      const allApproved = AI_ADMINS.every((a) => nextRecords[a.id].status === 'approved');
+      const allIndividuallyApproved = AI_ADMINS.every(
+        (a) => Boolean(nextRecords[a.id].output) && nextRecords[a.id].status === 'approved'
+      );
       const actor = prev.reviewerName.trim() || 'Administrator QM-GP';
       return {
         ...prev,
         records: nextRecords,
-        approvedForRender: allApproved ? prev.approvedForRender : false,
-        approvedAt: allApproved ? prev.approvedAt : null,
+        approvedForRender: allIndividuallyApproved ? prev.approvedForRender : false,
+        approvedAt: allIndividuallyApproved ? prev.approvedAt : null,
         logs: [
           makeLog(
             actor,
             status === 'approved' ? 'Menyetujui tahap' : 'Meminta revisi',
             status === 'approved'
-              ? `${def.name} disetujui Administrator.`
+              ? `${def.name} telah ditinjau dan disetujui Administrator.`
               : `${def.name} ditandai perlu revisi${
-                  prev.records[adminId].revisionNote
-                    ? `: "${prev.records[adminId].revisionNote.slice(0, 90)}"`
+                  targetRec.revisionNote
+                    ? `: "${targetRec.revisionNote.slice(0, 90)}"`
                     : '.'
                 }`,
             status === 'approved' ? 'success' : 'warning'
@@ -782,27 +821,31 @@ export function AiPipelinePanel({
   };
 
   const handleApproveAllAndUnlock = () => {
+    const allProcessed = AI_ADMINS.every((a) => Boolean(pipeline.records[a.id].output));
+    const allApproved = AI_ADMINS.every((a) => pipeline.records[a.id].status === 'approved');
+    if (!allProcessed || !allApproved) {
+      setPipelineError(
+        'Setiap Admin AI (01–06) wajib selesai diproses dan disetujui satu per satu oleh Administrator sebelum izin render dibuka.'
+      );
+      return;
+    }
+    setPipelineError(null);
     onUpdatePipeline(program, (prev) => {
+      const stillValid = AI_ADMINS.every(
+        (a) => Boolean(prev.records[a.id].output) && prev.records[a.id].status === 'approved'
+      );
+      if (!stillValid) return prev;
       const now = new Date().toISOString();
       const actor = prev.reviewerName.trim() || 'Administrator QM-GP';
-      const nextRecords = { ...prev.records };
-      for (const admin of AI_ADMINS) {
-        nextRecords[admin.id] = {
-          ...nextRecords[admin.id],
-          status: 'approved',
-          updatedAt: now,
-        };
-      }
       return {
         ...prev,
-        records: nextRecords,
         approvedForRender: true,
         approvedAt: now,
         logs: [
           makeLog(
             actor,
-            'Persetujuan final render',
-            `Seluruh 6 tahap disetujui. Render & unduh video "${programTitle}" resmi dibuka.`,
+            'Persetujuan final pipeline',
+            `Seluruh 6 tahap telah diproses dan disetujui satu per satu. Lanjutkan ke Review Preview Video sebelum render "${programTitle}".`,
             'success'
           ),
           ...prev.logs,
@@ -816,6 +859,8 @@ export function AiPipelinePanel({
       ...prev,
       approvedForRender: false,
       approvedAt: null,
+      videoReviewed: false,
+      videoReviewedAt: null,
       logs: [
         makeLog(
           prev.reviewerName.trim() || 'Administrator QM-GP',
@@ -932,7 +977,7 @@ export function AiPipelinePanel({
 
       {/* Create New Video Project & Division Brief */}
       <section className="grid gap-4 lg:grid-cols-[300px_1fr]">
-        <div className="flex flex-col justify-between gap-4 rounded-xl border border-slate-800 bg-[#0E151D] p-4">
+        <div className="rounded-xl border border-slate-800 bg-[#0E151D] p-4">
           <form onSubmit={handleCreateNewProject} className="space-y-3">
             <div className="flex items-center gap-2">
               <PlusCircle className="h-4 w-4 text-teal-400" />
@@ -980,13 +1025,28 @@ export function AiPipelinePanel({
                 id="new-project-duration"
                 value={newProjectDuration}
                 onChange={(e) => setNewProjectDuration(e.target.value)}
-                disabled={isRunningAll}
+                disabled={isRunningAll || isCreatingProject}
                 className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0B1117] px-3 py-2 text-xs text-slate-100 focus:border-teal-400 focus:outline-none disabled:opacity-50"
               >
-                <option value="60 detik · 16:9">60 detik · HD 16:9</option>
-                <option value="120 detik · 16:9">120 detik · HD 16:9</option>
-                <option value="180 detik · 16:9">180 detik · HD 16:9</option>
+                <option value="60 detik · 16:9">60 detik · HD 16:9 (6 adegan)</option>
+                <option value="120 detik · 16:9">120 detik · HD 16:9 (8 adegan)</option>
+                <option value="180 detik · 16:9">180 detik · HD 16:9 (10 adegan)</option>
               </select>
+            </div>
+
+            <div>
+              <label htmlFor="new-project-brief" className="text-[11px] font-medium text-slate-400">
+                Topik / Arahan Singkat <span className="text-slate-500">(Opsional)</span>
+              </label>
+              <textarea
+                id="new-project-brief"
+                rows={2}
+                value={newProjectBrief}
+                onChange={(e) => setNewProjectBrief(e.target.value)}
+                disabled={isRunningAll || isCreatingProject}
+                placeholder="Misal: fokus ke keselamatan pengangkatan beban, APD, dan aba-aba operator..."
+                className="mt-1 w-full resize-none rounded-lg border border-slate-700 bg-[#0B1117] px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-teal-400 focus:outline-none disabled:opacity-50"
+              />
             </div>
 
             {newProjectError && (
@@ -995,26 +1055,17 @@ export function AiPipelinePanel({
 
             <button
               type="submit"
-              disabled={isRunningAll}
+              disabled={isRunningAll || isCreatingProject}
               className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-teal-500 px-3.5 py-2.5 text-xs font-bold text-slate-950 transition-colors hover:bg-teal-400 disabled:opacity-50"
             >
-              <PlusCircle className="h-3.5 w-3.5" />
-              <span>Buat Proyek Video Baru</span>
+              {isCreatingProject ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <PlusCircle className="h-3.5 w-3.5" />
+              )}
+              <span>{isCreatingProject ? 'Menyusun Adegan AI...' : 'Buat Proyek Video Baru'}</span>
             </button>
           </form>
-
-          <div className="border-t border-slate-800 pt-3">
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-              Proyek Aktif
-            </p>
-            <p className="mt-0.5 truncate text-xs font-bold text-slate-100" title={programTitle}>
-              {programTitle}
-            </p>
-            <p className="mt-0.5 truncate text-[11px] text-slate-400">
-              {activeDivisionLabel}
-              {pipeline.targetDurationLabel ? ` · ${pipeline.targetDurationLabel}` : ''}
-            </p>
-          </div>
         </div>
 
         <div className="space-y-4 rounded-xl border border-slate-800 bg-[#0E151D] p-4">
@@ -1022,15 +1073,32 @@ export function AiPipelinePanel({
             <label htmlFor="qmgp-brief-input" className="text-xs font-semibold text-slate-200">
               Brief &amp; Arahan Produksi Divisi
             </label>
-            <button
-              type="button"
-              disabled={isRunningAll}
-              onClick={() => setShowResetModal(true)}
-              className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-400 transition-colors hover:text-slate-200"
-            >
-              <RotateCcw className="h-3 w-3" />
-              <span>Reset Alur Proyek</span>
-            </button>
+            <div className="flex items-center gap-3">
+              {!isBuiltInProgram && (
+                <button
+                  type="button"
+                  disabled={isRunningAll || isRegeneratingScenes}
+                  onClick={handleRegenerateCurrentScenes}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-teal-500/40 bg-teal-500/10 px-2.5 py-1 text-[11px] font-semibold text-teal-300 transition-colors hover:bg-teal-500/20 disabled:opacity-50"
+                >
+                  {isRegeneratingScenes ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3 w-3" />
+                  )}
+                  <span>{isRegeneratingScenes ? 'Menyusun...' : 'Buat Ulang Adegan AI'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={isRunningAll}
+                onClick={() => setShowResetModal(true)}
+                className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-400 transition-colors hover:text-slate-200"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>Reset Alur Proyek</span>
+              </button>
+            </div>
           </div>
           <textarea
             id="qmgp-brief-input"
@@ -1532,17 +1600,26 @@ export function AiPipelinePanel({
 
               <button
                 type="button"
-                disabled={selectedRecord.status === 'running'}
+                disabled={selectedRecord.status === 'running' || !selectedRecord.output}
+                title={
+                  !selectedRecord.output
+                    ? 'Jalankan Admin AI ini terlebih dahulu sebelum menyetujui'
+                    : undefined
+                }
                 onClick={() => handleSetStatus(selectedAdminId, 'approved')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold transition-colors whitespace-nowrap ${
-                  selectedRecord.status === 'approved'
+                className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
+                  selectedRecord.status === 'approved' && selectedRecord.output
                     ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
                     : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
                 }`}
               >
                 <CheckCircle2 className="h-3.5 w-3.5" />
                 <span>
-                  {selectedRecord.status === 'approved' ? 'Tahap Disetujui' : 'Setujui Tahap Ini'}
+                  {!selectedRecord.output
+                    ? 'Jalankan Admin Dahulu'
+                    : selectedRecord.status === 'approved'
+                      ? 'Tahap Disetujui'
+                      : 'Setujui Tahap Ini'}
                 </span>
               </button>
             </div>
@@ -1595,32 +1672,62 @@ export function AiPipelinePanel({
               />
             </div>
 
-            <div className="mt-4">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-400">Progres Persetujuan</span>
-                <span className="font-mono font-semibold text-white tabular-nums">
-                  {approvedCount}/6
-                </span>
+            <div className="mt-4 space-y-2.5">
+              <div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-400">Selesai Diproses</span>
+                  <span className="font-mono font-semibold text-white tabular-nums">
+                    {completedCount}/6
+                  </span>
+                </div>
+                <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className="h-full rounded-full bg-sky-400 transition-[width] duration-200"
+                    style={{ width: `${(completedCount / 6) * 100}%` }}
+                  />
+                </div>
               </div>
-              <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-800">
-                <div
-                  className={`h-full rounded-full transition-[width] duration-200 ${
-                    pipeline.approvedForRender ? 'bg-emerald-400' : 'bg-teal-400'
-                  }`}
-                  style={{ width: `${(approvedCount / 6) * 100}%` }}
-                />
+
+              <div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-400">Disetujui Administrator</span>
+                  <span className="font-mono font-semibold text-white tabular-nums">
+                    {approvedCount}/6
+                  </span>
+                </div>
+                <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className={`h-full rounded-full transition-[width] duration-200 ${
+                      pipeline.approvedForRender ? 'bg-emerald-400' : 'bg-teal-400'
+                    }`}
+                    style={{ width: `${(approvedCount / 6) * 100}%` }}
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-[#0B1117] px-3 py-2 text-[11px]">
+                <span className="text-slate-400">Review Preview Video</span>
+                <span
+                  className={
+                    pipeline.videoReviewed
+                      ? 'font-semibold text-emerald-400'
+                      : 'font-semibold text-amber-300'
+                  }
+                >
+                  {pipeline.videoReviewed ? 'Sudah Direview' : 'Wajib Sebelum Render'}
+                </span>
               </div>
             </div>
 
             <div className="mt-4 space-y-2">
-              {pipeline.approvedForRender ? (
+              {pipeline.approvedForRender && completedCount === 6 && approvedCount === 6 ? (
                 <>
                   <button
                     type="button"
                     onClick={onOpenExport}
                     className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2.5 text-xs font-bold text-slate-950 transition-colors hover:bg-emerald-400"
                   >
-                    <span>Lanjut ke Render &amp; Unduh Video</span>
+                    <span>Lanjut ke Review Video &amp; Ekspor</span>
                     <ArrowRight className="h-4 w-4" />
                   </button>
                   <button
@@ -1634,12 +1741,23 @@ export function AiPipelinePanel({
               ) : (
                 <button
                   type="button"
-                  disabled={isRunningAll || Boolean(activeRunningId)}
+                  disabled={
+                    isRunningAll ||
+                    Boolean(activeRunningId) ||
+                    completedCount < 6 ||
+                    approvedCount < 6
+                  }
                   onClick={handleApproveAllAndUnlock}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2.5 text-xs font-bold text-slate-950 transition-colors hover:bg-emerald-400 disabled:opacity-50"
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2.5 text-xs font-bold text-slate-950 transition-colors hover:bg-emerald-400 disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   <CheckCircle2 className="h-4 w-4" />
-                  <span>Setujui Semua &amp; Izinkan Render</span>
+                  <span>
+                    {completedCount < 6
+                      ? `Proses 6 Admin Dulu (${completedCount}/6)`
+                      : approvedCount < 6
+                        ? `Setujui Tiap Tahap (${approvedCount}/6)`
+                        : 'Sahkan Pipeline & Lanjut Review Video'}
+                  </span>
                 </button>
               )}
 

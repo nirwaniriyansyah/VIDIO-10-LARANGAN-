@@ -591,7 +591,13 @@ export async function exportVideo({
           totalScenes: scenes.length,
           label: `Merekam ${
             scenes[idx].kind === 'rule'
-              ? `${program === 'shisa-kanko' ? 'Shisa Kanko' : 'Larangan'} ${scenes[idx].indexLabel}`
+              ? `${
+                  program === 'shisa-kanko'
+                    ? 'Shisa Kanko'
+                    : program === 'larangan'
+                      ? 'Larangan'
+                      : 'Adegan'
+                } ${scenes[idx].indexLabel}`
               : scenes[idx].title
           }`,
         });

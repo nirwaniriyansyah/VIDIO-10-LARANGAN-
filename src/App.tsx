@@ -41,6 +41,7 @@ import type {
   SceneAudioClip,
   SceneItem,
   Severity,
+  StudioProject,
   VoiceId,
 } from './types/studio';
 import {
@@ -70,6 +71,75 @@ import { type ExportFormat, type ExportProgress, exportVideo } from './utils/vid
 const STORAGE_KEY = 'pt_ttri_qmgp_studio_v4';
 const SHISA_STORAGE_KEY = 'pt_ttri_qmgp_shisa_v1';
 const PIPELINE_STORAGE_KEY = 'qmgp_studio_pipeline_v1';
+const CUSTOM_PROJECTS_STORAGE_KEY = 'qmgp_studio_custom_projects_v1';
+
+function loadInitialCustomProjects(): StudioProject[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_PROJECTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (p): p is StudioProject =>
+        Boolean(p && typeof p === 'object' && typeof p.id === 'string' && Array.isArray(p.scenes) && p.scenes.length > 0)
+    );
+  } catch {
+    return [];
+  }
+}
+
+function buildStarterScenes(projectId: string, title: string, division: string): SceneItem[] {
+  return [
+    {
+      id: `${projectId}-s01`,
+      indexLabel: '00',
+      kind: 'intro',
+      kicker: division,
+      title,
+      shortRule: `Pengenalan materi ${title} untuk ${division} PT TTRI.`,
+      zhText: '安全与质量宣导',
+      subtitle: `Selamat datang di video edukasi ${title} untuk ${division} PT TTRI.`,
+      zhSubtitle: '欢迎观看 PT TTRI 安全与质量培训视频。',
+      narration: `Selamat datang di video sosialisasi ${title} untuk ${division} PT TTRI. Mari kita simak setiap poin penting dengan saksama.`,
+      severity: 'info',
+      pose: 'intro',
+      iconKey: 'sparkles',
+      defaultDurationSec: 8,
+    },
+    {
+      id: `${projectId}-s02`,
+      indexLabel: '01',
+      kind: 'rule',
+      kicker: 'Poin 01 dari 01',
+      title: `Poin Utama: ${title}`,
+      shortRule: 'Lengkapi arahan atau gunakan tombol Buat Ulang Adegan AI.',
+      zhText: '核心要点',
+      subtitle: 'Pastikan seluruh prosedur kerja dijalankan sesuai standar K3 dan mutu perusahaan.',
+      zhSubtitle: '请确保所有作业流程均符合公司安全与质量标准。',
+      narration: `Pada poin pertama ${title}, pastikan seluruh prosedur kerja dijalankan secara disiplin sesuai standar keselamatan dan mutu PT TTRI.`,
+      severity: 'tinggi',
+      pose: 'present',
+      iconKey: 'shield',
+      defaultDurationSec: 10,
+    },
+    {
+      id: `${projectId}-s03`,
+      indexLabel: '02',
+      kind: 'closing',
+      kicker: 'Penutup',
+      title: 'Komitmen Bersama PT TTRI',
+      shortRule: 'Utamakan keselamatan, disiplin prosedur, dan mutu terbaik.',
+      zhText: '共同承诺 · 安全第一',
+      subtitle: 'Mari jaga keselamatan kerja dan kualitas terbaik di setiap aktivitas operasional.',
+      zhSubtitle: '让我们在每项工作中共同守护安全与品质。',
+      narration: `Terima kasih telah mengikuti materi ${title}. Utamakan keselamatan kerja, patuhi prosedur, dan wujudkan standar mutu terbaik bersama PT TTRI.`,
+      severity: 'info',
+      pose: 'closing',
+      iconKey: 'check',
+      defaultDurationSec: 8,
+    },
+  ];
+}
 
 function loadInitialPipelines(): Record<ProgramId, ProductionPipelineState> {
   const defaults: Record<ProgramId, ProductionPipelineState> = {
@@ -80,21 +150,40 @@ function loadInitialPipelines(): Record<ProgramId, ProductionPipelineState> {
     const raw = localStorage.getItem(PIPELINE_STORAGE_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<Record<ProgramId, ProductionPipelineState>>;
-    (['shisa-kanko', 'larangan'] as ProgramId[]).forEach((pid) => {
+    Object.keys(parsed).forEach((pid) => {
       const saved = parsed[pid];
       if (!saved || !saved.records) return;
-      const base = defaults[pid];
+      const base = defaults[pid] ?? createInitialPipelineState(pid, {
+        customTitle: saved.customTitle,
+        customDivision: saved.customDivision,
+        targetDurationLabel: saved.targetDurationLabel,
+      });
       const mergedRecords = { ...base.records };
       for (const admin of AI_ADMINS) {
         const rec = saved.records[admin.id];
         if (rec) {
+          const hasOutput = Boolean(rec.output);
+          const sanitizedStatus =
+            rec.status === 'running'
+              ? hasOutput
+                ? 'review'
+                : 'idle'
+              : rec.status === 'approved' && !hasOutput
+                ? 'idle'
+                : rec.status;
           mergedRecords[admin.id] = {
             ...base.records[admin.id],
             ...rec,
-            status: rec.status === 'running' ? (rec.output ? 'review' : 'idle') : rec.status,
+            status: sanitizedStatus,
           };
         }
       }
+      const allStagesValid = AI_ADMINS.every((admin) => {
+        const r = mergedRecords[admin.id];
+        return Boolean(r.output) && r.status === 'approved';
+      });
+      const isApprovedForRender = Boolean(saved.approvedForRender) && allStagesValid;
+      const isVideoReviewed = isApprovedForRender ? Boolean(saved.videoReviewed) : false;
       defaults[pid] = {
         ...base,
         customTitle: typeof saved.customTitle === 'string' ? saved.customTitle : undefined,
@@ -107,8 +196,10 @@ function loadInitialPipelines(): Record<ProgramId, ProductionPipelineState> {
           typeof saved.reviewerName === 'string' && saved.reviewerName.trim()
             ? saved.reviewerName
             : base.reviewerName,
-        approvedForRender: Boolean(saved.approvedForRender),
-        approvedAt: saved.approvedAt || null,
+        approvedForRender: isApprovedForRender,
+        approvedAt: isApprovedForRender ? saved.approvedAt || null : null,
+        videoReviewed: isVideoReviewed,
+        videoReviewedAt: isVideoReviewed ? saved.videoReviewedAt || null : null,
         records: mergedRecords,
         logs: Array.isArray(saved.logs) ? saved.logs.slice(0, 30) : [],
       };
@@ -201,11 +292,39 @@ export default function App() {
   const [pipelineStates, setPipelineStates] = useState<Record<ProgramId, ProductionPipelineState>>(
     () => loadInitialPipelines()
   );
+  const [customProjects, setCustomProjects] = useState<StudioProject[]>(() => loadInitialCustomProjects());
   const [program, setProgram] = useState<ProgramId>('shisa-kanko');
   const [laranganScenes, setLaranganScenes] = useState<SceneItem[]>(initial.scenes);
   const [shisaScenes, setShisaScenes] = useState<SceneItem[]>(initialShisa);
-  const scenes = program === 'shisa-kanko' ? shisaScenes : laranganScenes;
-  const setScenes = program === 'shisa-kanko' ? setShisaScenes : setLaranganScenes;
+  const isBuiltInProgram = program === 'shisa-kanko' || program === 'larangan';
+  const activeCustomProject = useMemo(
+    () => customProjects.find((p) => p.id === program) ?? null,
+    [customProjects, program]
+  );
+  const scenes =
+    program === 'shisa-kanko'
+      ? shisaScenes
+      : program === 'larangan'
+        ? laranganScenes
+        : (activeCustomProject?.scenes ?? laranganScenes);
+  const setScenes = useCallback(
+    (updater: SceneItem[] | ((prev: SceneItem[]) => SceneItem[])) => {
+      if (program === 'shisa-kanko') {
+        setShisaScenes(updater);
+      } else if (program === 'larangan') {
+        setLaranganScenes(updater);
+      } else {
+        setCustomProjects((prev) =>
+          prev.map((proj) => {
+            if (proj.id !== program) return proj;
+            const nextScenes = typeof updater === 'function' ? updater(proj.scenes) : updater;
+            return { ...proj, scenes: nextScenes, updatedAt: new Date().toISOString() };
+          })
+        );
+      }
+    },
+    [program]
+  );
   const [activeSceneId, setActiveSceneId] = useState<string>(initialShisa[0]?.id ?? 'sk-intro');
   const [activeTab, setActiveTab] = useState<ActiveTab>('pipeline');
   const [selectedVoice, setSelectedVoice] = useState<VoiceId>(initial.selectedVoice);
@@ -294,37 +413,307 @@ export default function App() {
 
   const currentGlobalSec = elapsedBeforeActiveSec + sceneTimeSec;
 
-  // Persist edited scripts, pipeline approvals & preferences
+  // Persist edited scripts, custom projects, pipeline approvals & preferences
   useEffect(() => {
     try {
       const payload: StoredState = { scenes: laranganScenes, selectedVoice, showSubtitles };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
       localStorage.setItem(SHISA_STORAGE_KEY, JSON.stringify(shisaScenes));
+      localStorage.setItem(CUSTOM_PROJECTS_STORAGE_KEY, JSON.stringify(customProjects));
       localStorage.setItem(PIPELINE_STORAGE_KEY, JSON.stringify(pipelineStates));
     } catch {
       // Ignore quota errors
     }
-  }, [laranganScenes, shisaScenes, selectedVoice, showSubtitles, pipelineStates]);
+  }, [laranganScenes, shisaScenes, customProjects, selectedVoice, showSubtitles, pipelineStates]);
 
   const handleUpdatePipeline = useCallback(
     (
       programId: ProgramId,
       updater: (prev: ProductionPipelineState) => ProductionPipelineState
     ) => {
-      setPipelineStates((prev) => ({
-        ...prev,
-        [programId]: updater(prev[programId]),
-      }));
+      setPipelineStates((prev) => {
+        const current = prev[programId] ?? createInitialPipelineState(programId);
+        return {
+          ...prev,
+          [programId]: updater(current),
+        };
+      });
     },
     []
   );
 
-  const handleResetPipeline = useCallback((programId: ProgramId) => {
-    setPipelineStates((prev) => ({
-      ...prev,
-      [programId]: createInitialPipelineState(programId),
-    }));
-  }, []);
+  const handleResetPipeline = useCallback(
+    (programId: ProgramId) => {
+      const custom = customProjects.find((p) => p.id === programId);
+      setPipelineStates((prev) => ({
+        ...prev,
+        [programId]: createInitialPipelineState(
+          programId,
+          custom
+            ? {
+                customTitle: custom.title,
+                customDivision: custom.division,
+                targetDurationLabel: custom.targetDurationLabel,
+                brief: custom.brief,
+              }
+            : undefined
+        ),
+      }));
+    },
+    [customProjects]
+  );
+
+  const parseDurationSecFromLabel = (label: string): number => {
+    const match = label.match(/\d+/);
+    return match ? Math.max(30, Math.min(300, Number(match[0]))) : 120;
+  };
+
+  const handleCreateProject = useCallback(
+    async (input: {
+      title: string;
+      division: string;
+      targetDurationLabel: string;
+      brief: string;
+      attachments: Array<{
+        name: string;
+        mimeType: string;
+        base64Data?: string;
+        textContent?: string;
+      }>;
+    }) => {
+      const projectId = `proj-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const targetDurationSec = parseDurationSecFromLabel(input.targetDurationLabel);
+      const effectiveBrief =
+        input.brief.trim() ||
+        `Video sosialisasi "${input.title}" untuk ${input.division} PT TTRI dengan target durasi ${input.targetDurationLabel}, menggunakan gaya visual modern ber-APD lengkap, narasi tegas dan jelas, serta subtitle ganda Indonesia & Mandarin.`;
+
+      let generatedScenes: SceneItem[] | null = null;
+      let usedFallback = false;
+      let notice = '';
+
+      try {
+        const data = await safeApiFetch<{ scenes?: SceneItem[] }>(
+          '/api/projects/generate-scenes',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              projectId,
+              title: input.title,
+              division: input.division,
+              targetDurationSec,
+              brief: effectiveBrief,
+              attachments: input.attachments.map((att) => ({
+                name: att.name,
+                mimeType: att.mimeType,
+                base64Data: att.base64Data,
+                textContent: att.textContent,
+              })),
+            }),
+          },
+          {
+            maxRetries: 1,
+            baseDelayMs: 900,
+            fallbackError: 'Gagal menyusun adegan proyek baru dengan AI.',
+          }
+        );
+        if (Array.isArray(data?.scenes) && data.scenes.length >= 2) {
+          generatedScenes = data.scenes;
+          notice = `Proyek baru "${input.title}" berhasil dibuat dengan ${data.scenes.length} adegan AI. Template lama tetap aman.`;
+        }
+      } catch (err) {
+        usedFallback = true;
+        const msg = err instanceof Error ? err.message : 'Layanan AI sedang terbatas.';
+        notice = `Proyek baru "${input.title}" sudah dibuat dengan 3 adegan awal. Penyusunan otomatis AI tertunda: ${msg}`;
+      }
+
+      const finalScenes =
+        generatedScenes ?? buildStarterScenes(projectId, input.title, input.division);
+      const nowIso = new Date().toISOString();
+      const newProject: StudioProject = {
+        id: projectId,
+        title: input.title,
+        division: input.division,
+        targetDurationLabel: input.targetDurationLabel,
+        brief: effectiveBrief,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        scenes: finalScenes,
+      };
+
+      const initialPipeline = createInitialPipelineState(projectId, {
+        customTitle: input.title,
+        customDivision: input.division,
+        targetDurationLabel: input.targetDurationLabel,
+        brief: effectiveBrief,
+      });
+      initialPipeline.logs = [
+        {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: nowIso,
+          actor: initialPipeline.reviewerName,
+          action: usedFallback ? 'Proyek baru dibuat (starter)' : 'Proyek video baru dibuat',
+          detail: `"${input.title}" (${input.division} · ${finalScenes.length} adegan) siap diproses oleh 6 Admin AI.`,
+          tone: usedFallback ? 'warning' : 'success',
+        },
+      ];
+
+      setCustomProjects((prev) => [newProject, ...prev]);
+      setPipelineStates((prev) => ({ ...prev, [projectId]: initialPipeline }));
+      setIsPlaying(false);
+      setProgram(projectId);
+      setUse3DVisuals(true);
+      setActiveSceneId(finalScenes[0].id);
+      setSceneTimeSec(0);
+      sceneTimeRef.current = 0;
+
+      return { project: newProject, usedFallback, notice };
+    },
+    []
+  );
+
+  const handleDeleteProject = useCallback(
+    (projectId: string) => {
+      setCustomProjects((prev) => prev.filter((p) => p.id !== projectId));
+      setPipelineStates((prev) => {
+        const next = { ...prev };
+        delete next[projectId];
+        return next;
+      });
+      if (program === projectId) {
+        setIsPlaying(false);
+        setProgram('shisa-kanko');
+        setUse3DVisuals(false);
+        setActiveSceneId(shisaScenes[0]?.id ?? 'sk-intro');
+        setSceneTimeSec(0);
+        sceneTimeRef.current = 0;
+      }
+    },
+    [program, shisaScenes]
+  );
+
+  const handleRegenerateProjectScenes = useCallback(
+    async (
+      attachments: Array<{
+        name: string;
+        mimeType: string;
+        base64Data?: string;
+        textContent?: string;
+      }>
+    ) => {
+      const target = customProjects.find((p) => p.id === program);
+      if (!target) return;
+      const pipe = pipelineStates[program];
+      const data = await safeApiFetch<{ scenes?: SceneItem[] }>(
+        '/api/projects/generate-scenes',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            projectId: target.id,
+            title: target.title,
+            division: target.division,
+            targetDurationSec: parseDurationSecFromLabel(target.targetDurationLabel),
+            brief: pipe?.brief?.trim() || target.brief,
+            customPrompt: pipe?.customPrompt?.trim() || '',
+            attachments: attachments.map((att) => ({
+              name: att.name,
+              mimeType: att.mimeType,
+              base64Data: att.base64Data,
+              textContent: att.textContent,
+            })),
+          }),
+        },
+        {
+          maxRetries: 1,
+          baseDelayMs: 900,
+          fallbackError: 'Gagal menyusun ulang adegan dengan AI.',
+        }
+      );
+
+      if (!Array.isArray(data?.scenes) || data.scenes.length < 2) {
+        throw new Error('Model AI tidak mengembalikan daftar adegan yang valid.');
+      }
+
+      setCustomProjects((prev) =>
+        prev.map((proj) =>
+          proj.id === target.id
+            ? { ...proj, scenes: data.scenes!, updatedAt: new Date().toISOString() }
+            : proj
+        )
+      );
+      setAudioClips((prev) => {
+        const next = { ...prev };
+        for (const s of target.scenes) {
+          delete next[s.id];
+        }
+        return next;
+      });
+      setActiveSceneId(data.scenes[0].id);
+      setSceneTimeSec(0);
+      sceneTimeRef.current = 0;
+      setPipelineStates((prev) => {
+        const cur = prev[target.id];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [target.id]: {
+            ...cur,
+            approvedForRender: false,
+            approvedAt: null,
+            videoReviewed: false,
+            videoReviewedAt: null,
+          },
+        };
+      });
+    },
+    [customProjects, program, pipelineStates]
+  );
+
+  const handleAddScene = useCallback(() => {
+    if (isBuiltInProgram) return;
+    const ruleItems = scenes.filter((s) => s.kind === 'rule');
+    const nextNum = ruleItems.length + 1;
+    const indexLabel = String(nextNum).padStart(2, '0');
+    const newId = `${program}-s${Date.now().toString(36)}`;
+    const newScene: SceneItem = {
+      id: newId,
+      indexLabel,
+      kind: 'rule',
+      kicker: `Poin ${indexLabel}`,
+      title: `Poin Baru ${indexLabel}`,
+      shortRule: 'Tuliskan ringkasan pesan utama adegan ini.',
+      zhText: '新增要点',
+      subtitle: 'Tuliskan subtitle layar yang singkat dan jelas.',
+      zhSubtitle: '请填写简明清晰的字幕内容。',
+      narration: 'Tuliskan naskah narasi suara Bahasa Indonesia untuk adegan baru ini.',
+      severity: 'tinggi',
+      pose: 'present',
+      iconKey: 'shield',
+      defaultDurationSec: 10,
+    };
+    setScenes((prev) => {
+      const closingIdx = prev.findIndex((s) => s.kind === 'closing');
+      if (closingIdx === -1) return [...prev, newScene];
+      const next = [...prev];
+      next.splice(closingIdx, 0, newScene);
+      return next;
+    });
+    setActiveSceneId(newId);
+    setActiveTab('editor');
+    setPipelineStates((prev) => {
+      const cur = prev[program];
+      if (!cur || (!cur.videoReviewed && !cur.videoReviewedAt)) return prev;
+      return {
+        ...prev,
+        [program]: {
+          ...cur,
+          videoReviewed: false,
+          videoReviewedAt: null,
+        },
+      };
+    });
+  }, [isBuiltInProgram, program, scenes, setScenes]);
 
   // Listen to Firebase Google Auth state (keeps access token strictly in memory)
   useEffect(() => {
@@ -395,13 +784,14 @@ export default function App() {
         'shisa-kanko': shisaScenes,
         larangan: laranganScenes,
       },
+      customProjects,
       pipelineStates,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json',
     });
     return { filename, blob };
-  }, [selectedVoice, showSubtitles, shisaScenes, laranganScenes, pipelineStates]);
+  }, [selectedVoice, showSubtitles, shisaScenes, laranganScenes, customProjects, pipelineStates]);
 
   // Preload mascot imagery, logo, and all 11 detailed Shisa Kanko scene visuals
   useEffect(() => {
@@ -730,10 +1120,78 @@ export default function App() {
     }
   };
 
+  const invalidateVideoReview = useCallback((programId: ProgramId) => {
+    setPipelineStates((prev) => {
+      const cur = prev[programId];
+      if (!cur || (!cur.videoReviewed && !cur.videoReviewedAt)) return prev;
+      return {
+        ...prev,
+        [programId]: {
+          ...cur,
+          videoReviewed: false,
+          videoReviewedAt: null,
+        },
+      };
+    });
+  }, []);
+
+  const handleVoiceChange = useCallback(
+    (voice: VoiceId) => {
+      setSelectedVoice(voice);
+      invalidateVideoReview(program);
+    },
+    [program, invalidateVideoReview]
+  );
+
+  const handleToggleSubtitles = useCallback(
+    (val: boolean | ((prev: boolean) => boolean)) => {
+      setShowSubtitles(val);
+      invalidateVideoReview(program);
+    },
+    [program, invalidateVideoReview]
+  );
+
+  const handleToggleVideoReviewed = useCallback(
+    (reviewed: boolean) => {
+      setPipelineStates((prev) => {
+        const cur = prev[program] ?? createInitialPipelineState(program);
+        const nowLabel = new Date().toLocaleTimeString('id-ID', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        });
+        const actor = cur.reviewerName.trim() || 'Administrator QM-GP';
+        return {
+          ...prev,
+          [program]: {
+            ...cur,
+            videoReviewed: reviewed,
+            videoReviewedAt: reviewed ? nowLabel : null,
+            logs: [
+              {
+                id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                timestamp: nowLabel,
+                actor,
+                action: reviewed ? 'Review video selesai' : 'Review video dibatalkan',
+                detail: reviewed
+                  ? 'Administrator mengonfirmasi telah meninjau preview video sebelum render & ekspor.'
+                  : 'Status review preview video direset dan wajib ditinjau ulang sebelum render.',
+                tone: reviewed ? ('success' as const) : ('warning' as const),
+              },
+              ...cur.logs,
+            ].slice(0, 30),
+          },
+        };
+      });
+    },
+    [program]
+  );
+
   const handleUpdateScene = (sceneId: string, patch: Partial<SceneItem>) => {
     setScenes((prev) =>
       prev.map((s) => (s.id === sceneId ? { ...s, ...patch } : s))
     );
+    invalidateVideoReview(program);
   };
 
   const generateAudioForScene = useCallback(
@@ -836,7 +1294,13 @@ export default function App() {
           total: queue.length,
           currentLabel: `Membuat suara: ${
             scene.kind === 'rule'
-              ? `${program === 'shisa-kanko' ? 'Shisa Kanko' : 'Larangan'} ${scene.indexLabel}`
+              ? `${
+                  program === 'shisa-kanko'
+                    ? 'Shisa Kanko'
+                    : program === 'larangan'
+                      ? 'Larangan'
+                      : 'Adegan'
+                } ${scene.indexLabel}`
               : scene.title
           }`,
         });
@@ -867,9 +1331,21 @@ export default function App() {
   };
 
   const handleStartExport = async (scope: 'full' | 'single' = 'full') => {
-    if (!pipelineStates[program].approvedForRender) {
+    const pipe = pipelineStates[program] ?? createInitialPipelineState(program);
+    const completedCount = AI_ADMINS.filter((a) => Boolean(pipe.records[a.id].output)).length;
+    const approvedCount = AI_ADMINS.filter(
+      (a) => Boolean(pipe.records[a.id].output) && pipe.records[a.id].status === 'approved'
+    ).length;
+    if (completedCount < 6 || approvedCount < 6 || !pipe.approvedForRender) {
       setExportError(
-        'Render kustom memerlukan persetujuan Administrator di tab Pipeline AI terlebih dahulu.'
+        `Render & ekspor terkunci: seluruh 6 Admin AI wajib selesai diproses (${completedCount}/6) dan disetujui satu per satu oleh Administrator (${approvedCount}/6) di tab Pipeline AI.`
+      );
+      setActiveTab('export');
+      return;
+    }
+    if (!pipe.videoReviewed) {
+      setExportError(
+        'Render & ekspor terkunci: silakan tinjau preview video di atas lalu centang konfirmasi review Administrator terlebih dahulu.'
       );
       setActiveTab('export');
       return;
@@ -882,8 +1358,15 @@ export default function App() {
     }
 
     const targetScenes = scope === 'single' ? [activeScene] : scenes;
+    const customSlug = activeCustomProject
+      ? activeCustomProject.title.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40)
+      : '';
     const basePrefix =
-      program === 'shisa-kanko' ? 'PT_TTRI_Shisa_Kanko_QM_GP' : 'PT_TTRI_10_Larangan_QM_GP';
+      program === 'shisa-kanko'
+        ? 'PT_TTRI_Shisa_Kanko_QM_GP'
+        : program === 'larangan'
+          ? 'PT_TTRI_10_Larangan_QM_GP'
+          : `PT_TTRI_${customSlug || 'Proyek_Baru'}_QM_GP`;
     const baseFilename =
       scope === 'single'
         ? `PT_TTRI_QM_GP_${activeScene.id}`
@@ -1043,6 +1526,7 @@ export default function App() {
     setActiveSceneId(newRules[0]?.id ?? intro.id);
     setSceneTimeSec(0);
     setActiveTab('preview');
+    invalidateVideoReview(program);
   };
 
   const handleProgramChange = (nextProgram: ProgramId) => {
@@ -1055,20 +1539,35 @@ export default function App() {
       audioEl.dataset.clipUrl = '';
     }
     setProgram(nextProgram);
-    setUse3DVisuals(nextProgram === 'larangan');
-    const targetList = nextProgram === 'shisa-kanko' ? shisaScenes : laranganScenes;
+    setUse3DVisuals(nextProgram !== 'shisa-kanko');
+    const customTarget = customProjects.find((p) => p.id === nextProgram);
+    const targetList =
+      nextProgram === 'shisa-kanko'
+        ? shisaScenes
+        : nextProgram === 'larangan'
+          ? laranganScenes
+          : (customTarget?.scenes ?? laranganScenes);
     setActiveSceneId(targetList[0]?.id ?? (nextProgram === 'shisa-kanko' ? 'sk-intro' : 'intro'));
     setSceneTimeSec(0);
     sceneTimeRef.current = 0;
   };
 
   const handleResetScenes = () => {
-    const defaults = program === 'shisa-kanko' ? SHISA_KANKO_SCENES : DEFAULT_SCENES;
+    const customTarget = customProjects.find((p) => p.id === program);
+    const defaults =
+      program === 'shisa-kanko'
+        ? SHISA_KANKO_SCENES
+        : program === 'larangan'
+          ? DEFAULT_SCENES
+          : customTarget
+            ? buildStarterScenes(customTarget.id, customTarget.title, customTarget.division)
+            : DEFAULT_SCENES;
     setScenes(defaults);
     setActiveSceneId(defaults[0].id);
     setSelectedVoice('Puck');
     setSceneTimeSec(0);
     setIsPlaying(false);
+    invalidateVideoReview(program);
     const manifest = preloadedAudioRef.current;
     if (manifest) {
       const nextClips: Record<string, SceneAudioClip> = {};
@@ -1112,9 +1611,17 @@ export default function App() {
   const activeAudioStatus = audioStatus[activeScene.id] ?? 'idle';
   const activeAudioError = audioErrors[activeScene.id];
   const readyCount = scenes.filter((s) => Boolean(audioClips[s.id])).length;
-  const activePipeline = pipelineStates[program];
+  const activePipeline = useMemo(
+    () => pipelineStates[program] ?? createInitialPipelineState(program),
+    [pipelineStates, program]
+  );
+  const activeCompletedCount = AI_ADMINS.filter((a) =>
+    Boolean(activePipeline.records[a.id].output)
+  ).length;
   const activeApprovedCount = AI_ADMINS.filter(
-    (a) => activePipeline.records[a.id].status === 'approved'
+    (a) =>
+      Boolean(activePipeline.records[a.id].output) &&
+      activePipeline.records[a.id].status === 'approved'
   ).length;
   const activeVoiceName =
     VOICE_OPTIONS.find((v) => v.id === selectedVoice)?.name.split(' — ')[0] ?? selectedVoice;
@@ -1250,7 +1757,13 @@ export default function App() {
           <div className="hidden lg:block lg:h-full">
             <SceneSidebar
               program={program}
+              customProjects={customProjects}
               onProgramChange={handleProgramChange}
+              onOpenNewProject={() => {
+                setIsPlaying(false);
+                setActiveTab('pipeline');
+              }}
+              onAddScene={!isBuiltInProgram ? handleAddScene : undefined}
               scenes={scenes}
               activeSceneId={activeScene.id}
               audioClips={audioClips}
@@ -1267,7 +1780,10 @@ export default function App() {
           {activeTab === 'pipeline' && (
             <AiPipelinePanel
               program={program}
-              onProgramChange={handleProgramChange}
+              activeProjectTitle={activeCustomProject?.title}
+              isBuiltInProgram={isBuiltInProgram}
+              onCreateProject={handleCreateProject}
+              onRegenerateScenes={handleRegenerateProjectScenes}
               scenes={scenes}
               readyAudioCount={readyCount}
               totalDurationSec={totalDurationSec}
@@ -1301,29 +1817,33 @@ export default function App() {
                     <span>{readyCount}/{scenes.length} narasi suara siap</span>
                   </p>
                   <h1 className="mt-1 text-xl font-bold tracking-tight text-white lg:text-2xl">
-                    {program === 'shisa-kanko'
-                      ? 'Shisa Kanko Divisi Inspeksi QM-GP — PT TTRI'
-                      : 'Sepuluh Larangan Divisi Inspeksi QM-GP — PT TTRI'}
+                    {activeCustomProject
+                      ? `${activeCustomProject.title} — ${activeCustomProject.division}`
+                      : program === 'shisa-kanko'
+                        ? 'Shisa Kanko Divisi Inspeksi QM-GP — PT TTRI'
+                        : 'Sepuluh Larangan Divisi Inspeksi QM-GP — PT TTRI'}
                   </h1>
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <a
-                    href={
-                      program === 'shisa-kanko'
-                        ? '/videos/PT_TTRI_Shisa_Kanko_QM_GP.mp4'
-                        : '/videos/PT_TTRI_10_Larangan_QM_GP.mp4'
-                    }
-                    download={
-                      program === 'shisa-kanko'
-                        ? 'PT_TTRI_Shisa_Kanko_QM_GP.mp4'
-                        : 'PT_TTRI_10_Larangan_QM_GP.mp4'
-                    }
-                    className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 transition-colors hover:bg-emerald-400 whitespace-nowrap"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    <span>Unduh MP4</span>
-                  </a>
+                  {isBuiltInProgram && (
+                    <a
+                      href={
+                        program === 'shisa-kanko'
+                          ? '/videos/PT_TTRI_Shisa_Kanko_QM_GP.mp4'
+                          : '/videos/PT_TTRI_10_Larangan_QM_GP.mp4'
+                      }
+                      download={
+                        program === 'shisa-kanko'
+                          ? 'PT_TTRI_Shisa_Kanko_QM_GP.mp4'
+                          : 'PT_TTRI_10_Larangan_QM_GP.mp4'
+                      }
+                      className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 transition-colors hover:bg-emerald-400 whitespace-nowrap"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>Unduh MP4</span>
+                    </a>
+                  )}
                   <button
                     type="button"
                     onClick={handleGenerateAllAudio}
@@ -1468,7 +1988,7 @@ export default function App() {
 
                     <button
                       type="button"
-                      onClick={() => setShowSubtitles((v) => !v)}
+                      onClick={() => handleToggleSubtitles((v) => !v)}
                       className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                         showSubtitles
                           ? 'bg-teal-500/15 text-teal-300'
@@ -1499,7 +2019,13 @@ export default function App() {
                     <p className="text-xs font-semibold text-teal-400">
                       Subtitle Narator &amp; Dialog Bahasa ·{' '}
                       {activeScene.kind === 'rule'
-                        ? `${program === 'shisa-kanko' ? 'Shisa Kanko' : 'Larangan'} ${activeScene.indexLabel}`
+                        ? `${
+                            program === 'shisa-kanko'
+                              ? 'Shisa Kanko'
+                              : program === 'larangan'
+                                ? 'Larangan'
+                                : 'Adegan'
+                          } ${activeScene.indexLabel}`
                         : activeScene.kicker}
                     </p>
 
@@ -1603,26 +2129,47 @@ export default function App() {
 
               {/* Mobile scene strip */}
               <div className="lg:hidden space-y-2.5">
-                <div className="grid grid-cols-2 gap-1 rounded-lg border border-slate-800 bg-[#0E151D] p-1">
-                  <button
-                    type="button"
-                    onClick={() => handleProgramChange('larangan')}
-                    className={`rounded-md px-2 py-1.5 text-xs font-bold transition-colors ${
-                      program === 'larangan' ? 'bg-red-500/20 text-red-300' : 'text-slate-400'
-                    }`}
+                {customProjects.length > 0 ? (
+                  <select
+                    aria-label="Pilih proyek video"
+                    value={program}
+                    onChange={(e) => handleProgramChange(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-[#0E151D] px-3 py-2 text-xs font-semibold text-slate-100 focus:border-teal-400 focus:outline-none"
                   >
-                    10 Larangan
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleProgramChange('shisa-kanko')}
-                    className={`rounded-md px-2 py-1.5 text-xs font-bold transition-colors ${
-                      program === 'shisa-kanko' ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400'
-                    }`}
-                  >
-                    Shisa Kanko
-                  </button>
-                </div>
+                    <optgroup label="Proyek Video Baru">
+                      {customProjects.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.title}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Template Bawaan">
+                      <option value="shisa-kanko">Shisa Kanko Stockpile</option>
+                      <option value="larangan">10 Larangan QM-GP</option>
+                    </optgroup>
+                  </select>
+                ) : (
+                  <div className="grid grid-cols-2 gap-1 rounded-lg border border-slate-800 bg-[#0E151D] p-1">
+                    <button
+                      type="button"
+                      onClick={() => handleProgramChange('larangan')}
+                      className={`rounded-md px-2 py-1.5 text-xs font-bold transition-colors ${
+                        program === 'larangan' ? 'bg-red-500/20 text-red-300' : 'text-slate-400'
+                      }`}
+                    >
+                      10 Larangan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleProgramChange('shisa-kanko')}
+                      className={`rounded-md px-2 py-1.5 text-xs font-bold transition-colors ${
+                        program === 'shisa-kanko' ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400'
+                      }`}
+                    >
+                      Shisa Kanko
+                    </button>
+                  </div>
+                )}
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-slate-300">Pilih Adegan</span>
                   {program === 'larangan' && (
@@ -1655,7 +2202,9 @@ export default function App() {
                             ? 'Penutup'
                             : program === 'shisa-kanko'
                               ? `Poin ${scene.indexLabel}`
-                              : `Larangan ${scene.indexLabel}`}
+                              : program === 'larangan'
+                                ? `Larangan ${scene.indexLabel}`
+                                : `Adegan ${scene.indexLabel}`}
                       </button>
                     );
                   })}
@@ -1668,7 +2217,7 @@ export default function App() {
             <SceneEditorPanel
               scene={activeScene}
               selectedVoice={selectedVoice}
-              onVoiceChange={setSelectedVoice}
+              onVoiceChange={handleVoiceChange}
               audioClip={activeClip}
               audioStatus={activeAudioStatus}
               audioError={activeAudioError}
@@ -1692,13 +2241,15 @@ export default function App() {
 
           {activeTab === 'export' && (
             <ExportPanel
+              program={program}
+              media={media}
               scenes={scenes}
               activeScene={activeScene}
               audioClips={audioClips}
               selectedVoice={selectedVoice}
-              onVoiceChange={setSelectedVoice}
+              onVoiceChange={handleVoiceChange}
               showSubtitles={showSubtitles}
-              onToggleSubtitles={setShowSubtitles}
+              onToggleSubtitles={handleToggleSubtitles}
               exportFormat={exportFormat}
               onExportFormatChange={setExportFormat}
               isBatchGenerating={isBatchGenerating}
@@ -1715,8 +2266,16 @@ export default function App() {
               approvalState={{
                 approvedForRender: activePipeline.approvedForRender,
                 approvedCount: activeApprovedCount,
+                completedCount: activeCompletedCount,
                 reviewerName: activePipeline.reviewerName,
                 approvedAt: activePipeline.approvedAt,
+                videoReviewed: Boolean(activePipeline.videoReviewed),
+                videoReviewedAt: activePipeline.videoReviewedAt ?? null,
+              }}
+              onToggleVideoReviewed={handleToggleVideoReviewed}
+              onOpenPreview={() => {
+                setIsPlaying(false);
+                setActiveTab('preview');
               }}
               onOpenPipeline={() => {
                 setIsPlaying(false);

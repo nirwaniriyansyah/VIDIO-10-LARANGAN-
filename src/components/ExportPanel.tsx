@@ -1,7 +1,34 @@
-import { useState } from 'react';
-import { Check, CheckCircle2, Cloud, Copy, Download, Film, Loader2, Lock, Mic, ShieldCheck, StopCircle, Video } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Cloud,
+  Copy,
+  Download,
+  Eye,
+  Film,
+  Loader2,
+  Lock,
+  Maximize2,
+  Mic,
+  Pause,
+  Play,
+  ShieldCheck,
+  StopCircle,
+  Video,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import { VOICE_OPTIONS } from '../data/defaultScenes';
-import type { SceneAudioClip, SceneItem, VoiceId } from '../types/studio';
+import type { ProgramId, SceneAudioClip, SceneItem, VoiceId } from '../types/studio';
+import {
+  CANVAS_HEIGHT,
+  CANVAS_WIDTH,
+  type LoadedMedia,
+  renderVideoFrame,
+} from '../utils/canvasRenderer';
 import type { ExportFormat, ExportProgress } from '../utils/videoExporter';
 
 const READY_VIDEOS = [
@@ -31,6 +58,8 @@ export interface ExportedVideoMeta {
 }
 
 interface ExportPanelProps {
+  program?: ProgramId;
+  media?: LoadedMedia;
   scenes: SceneItem[];
   activeScene: SceneItem;
   audioClips: Record<string, SceneAudioClip>;
@@ -54,9 +83,14 @@ interface ExportPanelProps {
   approvalState?: {
     approvedForRender: boolean;
     approvedCount: number;
+    completedCount: number;
     reviewerName: string;
     approvedAt: string | null;
+    videoReviewed: boolean;
+    videoReviewedAt: string | null;
   };
+  onToggleVideoReviewed?: (reviewed: boolean) => void;
+  onOpenPreview?: () => void;
   onOpenPipeline?: () => void;
   isDriveConnected?: boolean;
   isSavingToDrive?: boolean;
@@ -80,6 +114,8 @@ function formatBytes(bytes: number): string {
 }
 
 export function ExportPanel({
+  program = 'larangan',
+  media,
   scenes,
   activeScene,
   audioClips,
@@ -101,6 +137,8 @@ export function ExportPanel({
   onStartExport,
   onCancelExport,
   approvalState,
+  onToggleVideoReviewed,
+  onOpenPreview,
   onOpenPipeline,
   isDriveConnected,
   isSavingToDrive,
@@ -110,12 +148,198 @@ export function ExportPanel({
   onSaveBlobToDrive,
   onOpenDrive,
 }: ExportPanelProps) {
-  const isApproved = approvalState ? approvalState.approvedForRender : true;
+  const completedCount = approvalState ? approvalState.completedCount : 6;
+  const approvedCount = approvalState ? approvalState.approvedCount : 6;
+  const pipelineCompleted = completedCount === 6;
+  const pipelineApproved = approvalState
+    ? approvalState.approvedForRender && approvedCount === 6 && pipelineCompleted
+    : true;
+  const isVideoReviewed = approvalState ? Boolean(approvalState.videoReviewed) : true;
+  const canExport = pipelineApproved && isVideoReviewed;
+
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [savingReadyId, setSavingReadyId] = useState<string | null>(null);
   const [readyDriveMsg, setReadyDriveMsg] = useState<string | null>(null);
   const [readyDriveErr, setReadyDriveErr] = useState<string | null>(null);
+
+  // Embedded pre-export video preview state
+  const [previewSceneIdx, setPreviewSceneIdx] = useState(() => {
+    const found = scenes.findIndex((s) => s.id === activeScene.id);
+    return found >= 0 ? found : 0;
+  });
+  const [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
+  const [previewTimeSec, setPreviewTimeSec] = useState(0);
+  const [isPreviewMuted, setIsPreviewMuted] = useState(false);
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewTimeRef = useRef(0);
+  const previewRafRef = useRef<number | null>(null);
+  const lastFrameRef = useRef<number>(0);
+
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
+
+  const safePreviewIdx = Math.min(Math.max(0, previewSceneIdx), Math.max(0, scenes.length - 1));
+  const previewScene = scenes[safePreviewIdx] ?? activeScene;
+  const previewClip = audioClips[previewScene.id];
+  const previewDurationSec = previewClip ? previewClip.durationSec : previewScene.defaultDurationSec;
+
+  // Keep preview index valid when scenes list changes
+  useEffect(() => {
+    if (previewSceneIdx >= scenes.length) {
+      setPreviewSceneIdx(0);
+      setPreviewTimeSec(0);
+      previewTimeRef.current = 0;
+    }
+  }, [scenes.length, previewSceneIdx]);
+
+  // Stop local preview automatically when export starts
+  useEffect(() => {
+    if (isExporting && isPreviewPlaying) {
+      setIsPreviewPlaying(false);
+    }
+  }, [isExporting, isPreviewPlaying]);
+
+  // Sync embedded preview audio element
+  useEffect(() => {
+    const audioEl = previewAudioRef.current;
+    if (!audioEl) return;
+    audioEl.muted = isPreviewMuted;
+
+    if (!isPreviewPlaying || !previewClip?.objectUrl) {
+      audioEl.pause();
+      if (!previewClip?.objectUrl && audioEl.dataset.clipUrl) {
+        audioEl.removeAttribute('src');
+        audioEl.dataset.clipUrl = '';
+      }
+      return;
+    }
+
+    if (audioEl.dataset.clipUrl !== previewClip.objectUrl) {
+      audioEl.src = previewClip.objectUrl;
+      audioEl.dataset.clipUrl = previewClip.objectUrl;
+      audioEl.currentTime = Math.min(previewTimeRef.current, Math.max(0, previewDurationSec - 0.05));
+    }
+
+    audioEl.play().catch(() => {
+      // Autoplay guard fallback
+    });
+  }, [isPreviewPlaying, previewClip?.objectUrl, previewDurationSec, isPreviewMuted]);
+
+  // Drive live canvas preview animation loop
+  useEffect(() => {
+    if (!media) return;
+    const canvas = previewCanvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
+
+    const draw = (timeSec: number, playing: boolean) => {
+      renderVideoFrame({
+        ctx,
+        scene: previewScene,
+        sceneIndex: safePreviewIdx,
+        totalScenes: scenes.length,
+        sceneTimeSec: timeSec,
+        sceneDurationSec: previewDurationSec,
+        media,
+        isPlaying: playing,
+        hasAudio: Boolean(previewClip),
+        showSubtitles,
+        audioLevel: playing && previewClip && !isPreviewMuted ? 0.45 : 0,
+        program,
+      });
+    };
+
+    if (!isPreviewPlaying) {
+      draw(previewTimeRef.current, false);
+      return;
+    }
+
+    lastFrameRef.current = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, (now - lastFrameRef.current) / 1000);
+      lastFrameRef.current = now;
+
+      const audioEl = previewAudioRef.current;
+      let nextTime = previewTimeRef.current + dt;
+      if (audioEl && previewClip?.objectUrl && !audioEl.paused && !audioEl.ended) {
+        nextTime = audioEl.currentTime;
+      }
+
+      if (nextTime >= previewDurationSec || (audioEl && previewClip?.objectUrl && audioEl.ended)) {
+        if (safePreviewIdx < scenes.length - 1) {
+          previewTimeRef.current = 0;
+          setPreviewTimeSec(0);
+          setPreviewSceneIdx((idx) => Math.min(scenes.length - 1, idx + 1));
+          return;
+        }
+        previewTimeRef.current = previewDurationSec;
+        setPreviewTimeSec(previewDurationSec);
+        setIsPreviewPlaying(false);
+        draw(previewDurationSec, false);
+        return;
+      }
+
+      previewTimeRef.current = nextTime;
+      setPreviewTimeSec(nextTime);
+      draw(nextTime, true);
+      previewRafRef.current = window.requestAnimationFrame(tick);
+    };
+
+    previewRafRef.current = window.requestAnimationFrame(tick);
+    return () => {
+      if (previewRafRef.current !== null) {
+        window.cancelAnimationFrame(previewRafRef.current);
+        previewRafRef.current = null;
+      }
+    };
+  }, [
+    media,
+    previewScene,
+    safePreviewIdx,
+    scenes.length,
+    previewDurationSec,
+    previewClip,
+    showSubtitles,
+    isPreviewPlaying,
+    isPreviewMuted,
+    program,
+  ]);
+
+  const handleSelectPreviewScene = (idx: number) => {
+    const clamped = Math.min(Math.max(0, idx), Math.max(0, scenes.length - 1));
+    previewTimeRef.current = 0;
+    setPreviewTimeSec(0);
+    setPreviewSceneIdx(clamped);
+    const audioEl = previewAudioRef.current;
+    if (audioEl) {
+      audioEl.currentTime = 0;
+    }
+  };
+
+  const handleTogglePreviewPlay = () => {
+    if (isExporting) return;
+    if (!isPreviewPlaying && previewTimeRef.current >= previewDurationSec - 0.1) {
+      previewTimeRef.current = 0;
+      setPreviewTimeSec(0);
+      if (previewAudioRef.current) {
+        previewAudioRef.current.currentTime = 0;
+      }
+      if (safePreviewIdx === scenes.length - 1) {
+        setPreviewSceneIdx(0);
+      }
+    }
+    setIsPreviewPlaying((prev) => !prev);
+  };
+
+  const handleScrubPreview = (ratio: number) => {
+    const targetSec = Math.max(0, Math.min(previewDurationSec, ratio * previewDurationSec));
+    previewTimeRef.current = targetSec;
+    setPreviewTimeSec(targetSec);
+    const audioEl = previewAudioRef.current;
+    if (audioEl && previewClip?.objectUrl) {
+      audioEl.currentTime = Math.min(targetSec, Math.max(0, previewDurationSec - 0.05));
+    }
+  };
 
   const handleSaveReadyVideo = async (vid: (typeof READY_VIDEOS)[number]) => {
     if (!onSaveBlobToDrive) return;
@@ -163,7 +387,13 @@ export function ExportPanel({
     : activeScene.defaultDurationSec;
   const activeSceneLabel =
     activeScene.kind === 'rule'
-      ? `${activeScene.id.startsWith('sk-') ? 'Shisa Kanko' : 'Larangan'} ${activeScene.indexLabel}`
+      ? `${
+          activeScene.id.startsWith('sk-')
+            ? 'Shisa Kanko'
+            : activeScene.id.startsWith('proj-')
+              ? 'Adegan'
+              : 'Larangan'
+        } ${activeScene.indexLabel}`
       : activeScene.kind === 'intro'
         ? 'Intro'
         : 'Penutup';
@@ -272,42 +502,282 @@ export function ExportPanel({
       <section className="rounded-xl border border-slate-700/90 bg-[#0E151D] p-6">
         {approvalState && (
           <div
-            className={`mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 text-xs ${
-              approvalState.approvedForRender
+            className={`mb-5 rounded-lg border px-4 py-3.5 text-xs ${
+              canExport
                 ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
                 : 'border-amber-500/35 bg-amber-500/10 text-amber-100'
             }`}
           >
-            <div className="flex items-start gap-2.5">
-              {approvalState.approvedForRender ? (
-                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-              ) : (
-                <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                {canExport ? (
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                ) : (
+                  <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                )}
+                <div>
+                  <p className="font-semibold text-white">
+                    {canExport
+                      ? `Siap Render & Ekspor — Disetujui ${approvalState.reviewerName || 'Administrator QM-GP'}`
+                      : !pipelineCompleted
+                        ? `Terkunci — Baru ${completedCount}/6 Admin AI selesai diproses`
+                        : !pipelineApproved
+                          ? `Terkunci — Persetujuan tiap tahap belum lengkap (${approvedCount}/6 disetujui)`
+                          : 'Terkunci — Wajib Review Video sebelum Render & Ekspor'}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-slate-300">
+                    {canExport
+                      ? 'Seluruh 6 tahap AI telah diproses, disetujui satu per satu, dan preview video telah direview oleh Administrator.'
+                      : 'Semua 6 Admin AI wajib dijalankan, disetujui satu per satu oleh Administrator, dan preview video wajib ditinjau terlebih dahulu.'}
+                  </p>
+                </div>
+              </div>
+              {onOpenPipeline && (
+                <button
+                  type="button"
+                  onClick={onOpenPipeline}
+                  className="rounded-lg border border-slate-600 bg-slate-900/80 px-3 py-1.5 text-[11px] font-semibold text-slate-100 transition-colors hover:bg-slate-800 whitespace-nowrap"
+                >
+                  {pipelineApproved ? 'Tinjau Pipeline AI' : 'Buka Pipeline AI'}
+                </button>
               )}
-              <div>
-                <p className="font-semibold text-white">
-                  {approvalState.approvedForRender
-                    ? `Disetujui Administrator (${approvalState.reviewerName || 'Administrator QM-GP'})`
-                    : `Menunggu Persetujuan Administrator (${approvalState.approvedCount}/6 tahap disetujui)`}
-                </p>
-                <p className="mt-0.5 text-[11px] text-slate-300">
-                  {approvalState.approvedForRender
-                    ? 'Seluruh prosedur 6 Admin AI telah disetujui. Render kustom & unduh video aktif.'
-                    : 'Selesaikan evaluasi & persetujuan di tab Pipeline AI terlebih dahulu untuk membuka render kustom.'}
-                </p>
+            </div>
+
+            <div className="mt-3 grid gap-2 sm:grid-cols-3">
+              <div
+                className={`flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-[11px] ${
+                  pipelineCompleted
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                    : 'border-slate-700/80 bg-[#0B1117] text-slate-300'
+                }`}
+              >
+                {pipelineCompleted ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                ) : (
+                  <Lock className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                )}
+                <span className="tabular-nums">Proses AI: {completedCount}/6</span>
+              </div>
+              <div
+                className={`flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-[11px] ${
+                  pipelineApproved
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                    : 'border-slate-700/80 bg-[#0B1117] text-slate-300'
+                }`}
+              >
+                {pipelineApproved ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                ) : (
+                  <Lock className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                )}
+                <span className="tabular-nums">Persetujuan: {approvedCount}/6</span>
+              </div>
+              <div
+                className={`flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-[11px] ${
+                  isVideoReviewed
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                    : 'border-slate-700/80 bg-[#0B1117] text-slate-300'
+                }`}
+              >
+                {isVideoReviewed ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                ) : (
+                  <Eye className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                )}
+                <span>{isVideoReviewed ? 'Video Direview' : 'Review Video Wajib'}</span>
               </div>
             </div>
-            {onOpenPipeline && (
+          </div>
+        )}
+
+        {/* Embedded Video Preview & Mandatory Review Gate */}
+        <div className="mb-5 rounded-xl border border-slate-700/80 bg-[#0B1117] p-4">
+          <audio ref={previewAudioRef} preload="auto" />
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="flex items-center gap-2 text-sm font-bold text-slate-100">
+                <Eye className="h-4 w-4 text-teal-400" />
+                <span>Preview &amp; Review Video Sebelum Render &amp; Ekspor</span>
+              </h4>
+              <p className="mt-0.5 text-[11px] text-slate-400 tabular-nums">
+                Adegan {safePreviewIdx + 1}/{scenes.length} · {previewScene.title}
+                {previewClip ? ' · Audio siap' : ' · Tanpa narasi audio'}
+              </p>
+            </div>
+            {onOpenPreview && (
               <button
                 type="button"
-                onClick={onOpenPipeline}
-                className="rounded-lg border border-slate-600 bg-slate-900/80 px-3 py-1.5 text-[11px] font-semibold text-slate-100 transition-colors hover:bg-slate-800 whitespace-nowrap"
+                onClick={() => {
+                  setIsPreviewPlaying(false);
+                  onOpenPreview();
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-[11px] font-semibold text-slate-200 transition-colors hover:bg-slate-700 whitespace-nowrap"
               >
-                {approvalState.approvedForRender ? 'Tinjau Pipeline AI' : 'Buka Pipeline AI'}
+                <Maximize2 className="h-3.5 w-3.5 text-teal-400" />
+                <span>Buka Preview Penuh</span>
               </button>
             )}
           </div>
-        )}
+
+          {media ? (
+            <div className="overflow-hidden rounded-lg border border-slate-800 bg-black">
+              <div className="relative aspect-video w-full">
+                <canvas
+                  ref={previewCanvasRef}
+                  width={CANVAS_WIDTH}
+                  height={CANVAS_HEIGHT}
+                  className="h-full w-full object-contain"
+                />
+                {!isPreviewPlaying && (
+                  <button
+                    type="button"
+                    onClick={handleTogglePreviewPlay}
+                    disabled={isExporting}
+                    aria-label="Putar preview video"
+                    className="absolute inset-0 flex items-center justify-center bg-slate-950/35 transition-colors hover:bg-slate-950/20 disabled:pointer-events-none"
+                  >
+                    <span className="flex h-12 w-12 items-center justify-center rounded-full bg-teal-500/90 text-slate-950 shadow-lg">
+                      <Play className="ml-0.5 h-5 w-5 fill-current" />
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 border-t border-slate-800 bg-[#0E151D] px-3 py-2">
+                <button
+                  type="button"
+                  onClick={() => handleSelectPreviewScene(safePreviewIdx - 1)}
+                  disabled={safePreviewIdx === 0 || isExporting}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-300 transition-colors hover:bg-slate-800 disabled:opacity-35"
+                  aria-label="Adegan sebelumnya"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleTogglePreviewPlay}
+                  disabled={isExporting}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-teal-500/20 text-teal-300 transition-colors hover:bg-teal-500/30 disabled:opacity-35"
+                  aria-label={isPreviewPlaying ? 'Jeda preview' : 'Putar preview'}
+                >
+                  {isPreviewPlaying ? (
+                    <Pause className="h-4 w-4" />
+                  ) : (
+                    <Play className="ml-0.5 h-4 w-4" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectPreviewScene(safePreviewIdx + 1)}
+                  disabled={safePreviewIdx >= scenes.length - 1 || isExporting}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-300 transition-colors hover:bg-slate-800 disabled:opacity-35"
+                  aria-label="Adegan berikutnya"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsPreviewMuted((m) => !m)}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-300 transition-colors hover:bg-slate-800"
+                  aria-label={isPreviewMuted ? 'Aktifkan suara preview' : 'Bisukan preview'}
+                >
+                  {isPreviewMuted ? (
+                    <VolumeX className="h-4 w-4 text-slate-500" />
+                  ) : (
+                    <Volume2 className="h-4 w-4 text-teal-400" />
+                  )}
+                </button>
+
+                <div
+                  className="relative h-2 flex-1 min-w-[100px] cursor-pointer overflow-hidden rounded-full bg-slate-800"
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    if (rect.width > 0) {
+                      handleScrubPreview((e.clientX - rect.left) / rect.width);
+                    }
+                  }}
+                  role="slider"
+                  aria-label="Progres preview adegan"
+                  aria-valuemin={0}
+                  aria-valuemax={Math.round(previewDurationSec)}
+                  aria-valuenow={Math.round(previewTimeSec)}
+                  tabIndex={0}
+                >
+                  <div
+                    className="h-full rounded-full bg-teal-400"
+                    style={{
+                      width: `${Math.min(100, (previewTimeSec / Math.max(0.1, previewDurationSec)) * 100)}%`,
+                    }}
+                  />
+                </div>
+
+                <span className="font-mono text-[11px] text-slate-400 tabular-nums whitespace-nowrap">
+                  {formatTotalDuration(previewTimeSec)} / {formatTotalDuration(previewDurationSec)}
+                </span>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-lg border border-dashed border-slate-700 bg-slate-900/50 px-4 py-6 text-center text-xs text-slate-400">
+              Preview video sedang disiapkan. Gunakan tombol <strong className="text-slate-200">Buka Preview Penuh</strong> untuk meninjau hasil.
+            </div>
+          )}
+
+          {/* Scene quick-jump strip */}
+          <div className="mt-3 flex gap-1.5 overflow-x-auto pb-1">
+            {scenes.map((scene, idx) => {
+              const active = idx === safePreviewIdx;
+              const hasClip = Boolean(audioClips[scene.id]);
+              return (
+                <button
+                  key={scene.id}
+                  type="button"
+                  onClick={() => handleSelectPreviewScene(idx)}
+                  disabled={isExporting}
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    active
+                      ? 'border-teal-400 bg-teal-500/15 text-teal-200'
+                      : 'border-slate-800 bg-[#0E151D] text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                  }`}
+                >
+                  <span className="font-mono text-[10px] tabular-nums">{scene.indexLabel}</span>
+                  <span className="max-w-[110px] truncate">{scene.title}</span>
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${hasClip ? 'bg-emerald-400' : 'bg-slate-600'}`}
+                  />
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Mandatory Video Review Gate Checkbox */}
+          {approvalState && onToggleVideoReviewed && (
+            <label
+              className={`mt-3.5 flex cursor-pointer items-start gap-3 rounded-lg border px-3.5 py-3 text-xs transition-colors ${
+                isVideoReviewed
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-100'
+                  : 'border-amber-500/40 bg-amber-500/10 text-amber-100 hover:bg-amber-500/15'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={isVideoReviewed}
+                onChange={(e) => onToggleVideoReviewed(e.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-500 bg-slate-900 text-emerald-500 focus:ring-emerald-500"
+              />
+              <div>
+                <p className="font-semibold text-white">
+                  Saya telah meninjau preview video, naskah, visual, dan subtitle sebelum render &amp; ekspor.
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-300">
+                  {isVideoReviewed
+                    ? `Konfirmasi review tersimpan${approvalState.videoReviewedAt ? ` · ${approvalState.videoReviewedAt}` : ''}. Perubahan naskah, suara, atau subtitle akan meminta review ulang.`
+                    : 'Wajib dicentang oleh Administrator setelah meninjau preview video untuk membuka tombol Render & Ekspor.'}
+                </p>
+              </div>
+            </label>
+          )}
+        </div>
 
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
@@ -332,8 +802,8 @@ export function ExportPanel({
                 <button
                   type="button"
                   onClick={() => onStartExport('single')}
-                  disabled={isBatchGenerating || !isApproved}
-                  className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-4 py-2.5 text-xs font-semibold text-slate-100 transition-colors hover:bg-slate-700 disabled:opacity-45 whitespace-nowrap"
+                  disabled={isBatchGenerating || !canExport}
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-4 py-2.5 text-xs font-semibold text-slate-100 transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
                 >
                   <Video className="h-3.5 w-3.5 text-teal-400" />
                   <span>Ekspor {activeSceneLabel} ({formatTotalDuration(activeSceneSec)})</span>
@@ -341,8 +811,8 @@ export function ExportPanel({
                 <button
                   type="button"
                   onClick={() => onStartExport('full')}
-                  disabled={isBatchGenerating || !isApproved}
-                  className="inline-flex items-center gap-2 rounded-lg bg-teal-500 px-5 py-2.5 text-xs font-bold text-slate-950 transition-colors hover:bg-teal-400 disabled:opacity-45 whitespace-nowrap"
+                  disabled={isBatchGenerating || !canExport}
+                  className="inline-flex items-center gap-2 rounded-lg bg-teal-500 px-5 py-2.5 text-xs font-bold text-slate-950 transition-colors hover:bg-teal-400 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
                 >
                   <Film className="h-3.5 w-3.5" />
                   <span>Ekspor Full {exportFormat.toUpperCase()} ({scenes.length} Adegan)</span>
@@ -351,6 +821,14 @@ export function ExportPanel({
             )}
           </div>
         </div>
+
+        {!canExport && (
+          <p className="mt-2.5 text-[11px] font-medium text-amber-300">
+            {!pipelineApproved
+              ? `Tombol ekspor masih terkunci karena tahap Pipeline AI baru ${completedCount}/6 diproses dan ${approvedCount}/6 disetujui Administrator.`
+              : 'Centang konfirmasi review preview video di atas untuk membuka tombol Render & Ekspor.'}
+          </p>
+        )}
 
         {/* Format & Subtitle options */}
         <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-t border-slate-800/80 pt-4">

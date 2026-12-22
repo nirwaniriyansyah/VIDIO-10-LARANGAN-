@@ -279,6 +279,61 @@ async function callGeminiWithRetry<T>(
   throw lastErr;
 }
 
+const TEXT_MODELS = ['gemini-helium', 'gemini-3.5-flash-lite'] as const;
+const modelCooldownUntil = new Map<string, number>();
+
+function parseRetryDelayMs(err: unknown, isDailyQuota: boolean): number {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  const match = raw.match(/retry\s+in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?/i);
+  if (match && (match[1] || match[2] || match[3])) {
+    const hours = Number(match[1] || 0);
+    const minutes = Number(match[2] || 0);
+    const seconds = Number(match[3] || 0);
+    const totalMs = (hours * 3600 + minutes * 60 + seconds) * 1000;
+    if (Number.isFinite(totalMs) && totalMs > 0) {
+      return Math.min(Math.max(totalMs, 60_000), 6 * 60 * 60 * 1000);
+    }
+  }
+  return isDailyQuota ? 15 * 60 * 1000 : 60_000;
+}
+
+async function runTextModelWithFallback<T>(
+  endpoint: string,
+  context: Record<string, unknown>,
+  invoke: (model: string) => Promise<T>
+): Promise<{ result: T; modelUsed: string }> {
+  const now = Date.now();
+  const activeModels = TEXT_MODELS.filter((m) => (modelCooldownUntil.get(m) ?? 0) <= now);
+  const candidates = activeModels.length > 0 ? activeModels : [TEXT_MODELS[TEXT_MODELS.length - 1]];
+  let lastErr: unknown;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const model = candidates[i];
+    try {
+      const result = await callGeminiWithRetry(
+        endpoint,
+        { ...context, model, ...(i > 0 ? { fallbackFrom: candidates[i - 1] } : {}) },
+        () => invoke(model),
+        { maxRetries: 1, baseDelayMs: 600 }
+      );
+      return { result, modelUsed: model };
+    } catch (err) {
+      lastErr = err;
+      const parsed = extractApiError(err);
+      if (parsed.isQuota) {
+        const cooldownMs = parseRetryDelayMs(err, parsed.isDailyQuota);
+        modelCooldownUntil.set(model, Date.now() + cooldownMs);
+        if (i < candidates.length - 1) {
+          continue;
+        }
+      }
+      throw err;
+    }
+  }
+
+  throw lastErr;
+}
+
 function parseJsonObject(rawText: string): Record<string, unknown> | null {
   const cleaned = rawText
     .trim()
@@ -454,12 +509,12 @@ app.post('/api/script/adapt', async (req, res) => {
       return;
     }
 
-    const interaction = await callGeminiWithRetry(
+    const { result: interaction } = await runTextModelWithFallback(
       '/api/script/adapt',
-      { model: 'gemini-helium' },
-      () =>
+      {},
+      (model) =>
         ai.interactions.create({
-          model: 'gemini-helium',
+          model,
           system_instruction:
         'Anda adalah penulis naskah video sosialisasi K3 dan Quality Management (QM-GP) untuk PT TTRI. Tugas Anda mengubah daftar larangan atau dokumen SOP yang diberikan pengguna menjadi tepat 10 adegan larangan (jika kurang dari 10, tetap hasilkan sebanyak aturan yang tertulis, maksimal 10) dalam Bahasa Indonesia profesional dengan nada ' +
         tone +
@@ -781,9 +836,9 @@ app.post('/api/ai-admins/step', async (req, res) => {
         ? [...mediaBlocks, { type: 'text' as const, text: promptLines }]
         : promptLines;
 
-    const runInteraction = async () =>
+    const runInteraction = async (model: string) =>
       ai.interactions.create({
-        model: 'gemini-helium',
+        model,
         system_instruction: [
           `Anda adalah ${meta.title} pada platform produksi video perusahaan **QM-GP Studio** milik PT Tsingjian Technology Research Indonesia (PT TTRI).`,
           `Tugas utama: ${meta.mission}`,
@@ -847,11 +902,10 @@ app.post('/api/ai-admins/step', async (req, res) => {
 
     let parsed: Record<string, unknown> | null = null;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const interaction = await callGeminiWithRetry(
+      const { result: interaction } = await runTextModelWithFallback(
         '/api/ai-admins/step',
-        { adminId, model: 'gemini-helium', schemaAttempt: attempt + 1 },
-        runInteraction,
-        { maxRetries: 1, baseDelayMs: 700 }
+        { adminId, schemaAttempt: attempt + 1 },
+        runInteraction
       );
       const jsonText = interaction.output_text?.trim();
       if (!jsonText) continue;
@@ -903,6 +957,244 @@ app.post('/api/ai-admins/step', async (req, res) => {
   } catch (err) {
     const parsed = extractApiError(err);
     logGeminiError('/api/ai-admins/step', { stage: 'response' }, err, parsed);
+    res.status(parsed.status).json({ error: parsed.message });
+  }
+});
+
+app.post('/api/projects/generate-scenes', async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(400).json({
+        error: 'API key Gemini belum terpasang. Periksa panel Settings > Secrets.',
+      });
+      return;
+    }
+
+    const body = req.body ?? {};
+    const projectId =
+      typeof body.projectId === 'string' && body.projectId.trim()
+        ? body.projectId.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 60)
+        : `proj-${Date.now().toString(36)}`;
+    const title = typeof body.title === 'string' ? body.title.trim().slice(0, 140) : '';
+    const division =
+      typeof body.division === 'string' && body.division.trim()
+        ? body.division.trim().slice(0, 120)
+        : 'Divisi QM-GP PT TTRI';
+    const targetDurationSec = Math.max(30, Math.min(300, Number(body.targetDurationSec) || 120));
+    const brief = typeof body.brief === 'string' ? body.brief.trim().slice(0, 2000) : '';
+    const customPrompt =
+      typeof body.customPrompt === 'string' ? body.customPrompt.trim().slice(0, 2000) : '';
+
+    if (title.length < 3) {
+      res.status(400).json({ error: 'Judul proyek video minimal 3 karakter.' });
+      return;
+    }
+
+    const ruleCount = targetDurationSec <= 75 ? 4 : targetDurationSec <= 135 ? 6 : 8;
+    const targetTotalScenes = ruleCount + 2; // intro + core points + closing
+    const perSceneSec = Math.max(7, Math.min(18, Math.round(targetDurationSec / targetTotalScenes)));
+
+    const ALLOWED_IMG_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+    const ALLOWED_VIDEO_MIMES = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
+    const rawAttachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 6) : [];
+    const mediaBlocks: Array<{ type: 'image' | 'video' | 'document'; mime_type: string; data: string }> = [];
+    const documentTexts: string[] = [];
+    const attachmentNames: string[] = [];
+
+    for (const raw of rawAttachments) {
+      if (!raw || typeof raw !== 'object') continue;
+      const item = raw as Record<string, unknown>;
+      const name = String(item.name ?? 'lampiran').trim().slice(0, 140);
+      const mimeType = String(item.mimeType ?? '').trim().toLowerCase();
+      const base64Data = typeof item.base64Data === 'string' ? item.base64Data.trim() : '';
+      const textContent =
+        typeof item.textContent === 'string' ? item.textContent.trim().slice(0, 12000) : '';
+      if (base64Data && base64Data.length <= 12_000_000) {
+        if (ALLOWED_IMG_MIMES.has(mimeType)) {
+          mediaBlocks.push({ type: 'image', mime_type: mimeType, data: base64Data });
+          attachmentNames.push(name);
+          continue;
+        }
+        if (mimeType === 'application/pdf') {
+          mediaBlocks.push({ type: 'document', mime_type: 'application/pdf', data: base64Data });
+          attachmentNames.push(name);
+          continue;
+        }
+        if (ALLOWED_VIDEO_MIMES.has(mimeType)) {
+          mediaBlocks.push({ type: 'video', mime_type: mimeType, data: base64Data });
+          attachmentNames.push(name);
+          continue;
+        }
+      }
+      if (textContent) {
+        documentTexts.push(`[Isi Dokumen: ${name}]\n${textContent}`);
+        attachmentNames.push(name);
+      }
+    }
+
+    const promptText = [
+      `Buat rancangan video edukasi/sosialisasi BARU dari nol untuk platform QM-GP Studio PT TTRI:`,
+      `Judul Proyek: ${title}`,
+      `Divisi / Area: ${division}`,
+      `Target Durasi Total: sekitar ${targetDurationSec} detik (${targetTotalScenes} adegan: 1 intro + ${ruleCount} poin inti + 1 penutup, rata-rata ±${perSceneSec} detik per adegan)`,
+      brief ? `Brief & Arahan Produksi: ${brief}` : '',
+      customPrompt ? `Prompt Tambahan Administrator: ${customPrompt}` : '',
+      attachmentNames.length > 0 ? `Lampiran Referensi: ${attachmentNames.join(', ')}` : '',
+      documentTexts.length > 0 ? `\n${documentTexts.join('\n\n')}` : '',
+      '',
+      'Pastikan seluruh adegan benar-benar baru dan khusus membahas topik proyek di atas (bukan menyalin "10 Larangan" atau "Shisa Kanko" kecuali diminta). Sertakan judul singkat Bahasa Indonesia, terjemahan ringkas Bahasa Mandarin (中文), subtitle dua bahasa, serta naskah voiceover yang energik, jelas, dan alami tanpa markdown atau emoji.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const inputPayload =
+      mediaBlocks.length > 0 ? [...mediaBlocks, { type: 'text' as const, text: promptText }] : promptText;
+
+    const { result: interaction, modelUsed } = await runTextModelWithFallback(
+      '/api/projects/generate-scenes',
+      { projectId, targetTotalScenes },
+      (model) =>
+        ai.interactions.create({
+          model,
+          system_instruction:
+            'Anda adalah Produser & Penulis Naskah Video Edukasi Korporat di QM-GP Studio milik PT Tsingjian Technology Research Indonesia (PT TTRI). Susun storyboard lengkap dalam format JSON ketat berisi tepat 1 adegan pembuka (intro), beberapa adegan poin inti (rule), dan 1 adegan penutup (closing). Semua kalimat Bahasa Indonesia harus tegas, profesional, ramah operator lapangan, disertai padanan Bahasa Mandarin (中文) yang akurat dan ringkas.',
+          input: inputPayload,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                scenes: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      kind: { type: 'string', enum: ['intro', 'rule', 'closing'] },
+                      kicker: { type: 'string', description: 'Label singkat di atas judul, misal: Poin 01 atau Pembuka' },
+                      title: { type: 'string', description: 'Judul adegan singkat maksimal 8 kata.' },
+                      shortRule: { type: 'string', description: 'Ringkasan 1 kalimat tegas untuk layar video (maks 120 karakter).' },
+                      zhText: { type: 'string', description: 'Judul ringkas dalam Bahasa Mandarin.' },
+                      subtitle: { type: 'string', description: 'Subtitle Bahasa Indonesia selaras narasi (maks 140 karakter).' },
+                      zhSubtitle: { type: 'string', description: 'Subtitle Bahasa Mandarin yang sesuai.' },
+                      narration: { type: 'string', description: 'Naskah voiceover Bahasa Indonesia alami berdurasi 7-15 detik tanpa emoji.' },
+                      severity: { type: 'string', enum: ['info', 'kritis', 'tinggi', 'waspada'] },
+                      pose: { type: 'string', enum: ['intro', 'stop', 'present', 'inspect', 'caution', 'closing'] },
+                      iconKey: {
+                        type: 'string',
+                        enum: [
+                          'shield', 'wrench', 'file-x', 'smartphone', 'lock', 'flame',
+                          'wine', 'alert', 'trash', 'megaphone', 'truck', 'crane',
+                          'ruler', 'layers', 'spark', 'eye-off', 'circle-stop', 'check', 'sparkles',
+                        ],
+                      },
+                      defaultDurationSec: { type: 'integer', description: 'Estimasi durasi detik antara 6 hingga 18.' },
+                    },
+                    required: [
+                      'kind',
+                      'kicker',
+                      'title',
+                      'shortRule',
+                      'zhText',
+                      'subtitle',
+                      'zhSubtitle',
+                      'narration',
+                      'severity',
+                      'pose',
+                      'iconKey',
+                      'defaultDurationSec',
+                    ],
+                  },
+                },
+              },
+              required: ['scenes'],
+            },
+          },
+          store: false,
+        })
+    );
+
+    const jsonText = interaction.output_text?.trim();
+    if (!jsonText) {
+      res.status(502).json({ error: 'Model AI tidak mengembalikan daftar adegan proyek baru.' });
+      return;
+    }
+
+    const parsed = parseJsonObject(jsonText) as { scenes?: Array<Record<string, unknown>> } | null;
+    if (!parsed || !Array.isArray(parsed.scenes) || parsed.scenes.length === 0) {
+      res.status(502).json({ error: 'Format adegan dari AI tidak valid. Silakan coba kembali.' });
+      return;
+    }
+
+    const rawList = parsed.scenes.slice(0, 12);
+    const total = rawList.length;
+    const ruleTotal = Math.max(1, total - 2);
+    let ruleCounter = 0;
+
+    const scenes = rawList.map((item, idx) => {
+      const forcedKind =
+        idx === 0 ? 'intro' : idx === total - 1 ? 'closing' : 'rule';
+      if (forcedKind === 'rule') ruleCounter++;
+      const indexLabel =
+        forcedKind === 'intro'
+          ? '00'
+          : forcedKind === 'closing'
+            ? String(ruleTotal + 1).padStart(2, '0')
+            : String(ruleCounter).padStart(2, '0');
+      const severityRaw = String(item.severity ?? 'info');
+      const severity =
+        severityRaw === 'info' ||
+        severityRaw === 'kritis' ||
+        severityRaw === 'tinggi' ||
+        severityRaw === 'waspada'
+          ? severityRaw
+          : forcedKind === 'rule'
+            ? 'tinggi'
+            : 'info';
+      const poseRaw = String(item.pose ?? (forcedKind === 'intro' ? 'intro' : forcedKind === 'closing' ? 'closing' : 'present'));
+      const pose = ALLOWED_POSES.has(poseRaw)
+        ? poseRaw
+        : forcedKind === 'intro'
+          ? 'intro'
+          : forcedKind === 'closing'
+            ? 'closing'
+            : 'present';
+      const iconRaw = String(item.iconKey ?? 'sparkles');
+      const iconKey = ALLOWED_ICONS.has(iconRaw) ? iconRaw : forcedKind === 'closing' ? 'check' : 'shield';
+      const dur = Math.max(6, Math.min(18, Math.round(Number(item.defaultDurationSec) || perSceneSec)));
+
+      return {
+        id: `${projectId}-s${String(idx + 1).padStart(2, '0')}`,
+        indexLabel,
+        kind: forcedKind,
+        kicker:
+          String(item.kicker ?? '').trim() ||
+          (forcedKind === 'intro'
+            ? division
+            : forcedKind === 'closing'
+              ? 'Penutup'
+              : `Poin ${indexLabel} dari ${String(ruleTotal).padStart(2, '0')}`),
+        title: String(item.title ?? '').trim() || `${title} — Bagian ${idx + 1}`,
+        shortRule: String(item.shortRule ?? '').trim(),
+        zhText: String(item.zhText ?? '').trim() || undefined,
+        subtitle: String(item.subtitle ?? '').trim(),
+        zhSubtitle: String(item.zhSubtitle ?? '').trim() || undefined,
+        narration: String(item.narration ?? '').trim(),
+        severity,
+        pose,
+        iconKey,
+        defaultDurationSec: dur,
+      };
+    });
+
+    res.json({
+      projectId,
+      scenes,
+      modelUsed,
+    });
+  } catch (err) {
+    const parsed = extractApiError(err);
+    logGeminiError('/api/projects/generate-scenes', { stage: 'response' }, err, parsed);
     res.status(parsed.status).json({ error: parsed.message });
   }
 });

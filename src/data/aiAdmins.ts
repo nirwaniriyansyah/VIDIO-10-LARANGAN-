@@ -93,7 +93,7 @@ export const AI_ADMIN_MAP: Record<AiAdminId, AiAdminDefinition> = AI_ADMINS.redu
   {} as Record<AiAdminId, AiAdminDefinition>
 );
 
-export const DEFAULT_BRIEFS: Record<ProgramId, string> = {
+export const DEFAULT_BRIEFS: Record<string, string> = {
   'shisa-kanko':
     'Video sosialisasi keselamatan kerja Shisa Kanko di area stockpile & gudang PT TTRI menggunakan gaya kartun 3D modern, model penyangga baja biru sesuai foto aktual lapangan, narasi suara pemuda energik, serta subtitle ganda Bahasa Indonesia dan Mandarin untuk karyawan produksi.',
   larangan:
@@ -113,14 +113,34 @@ function createEmptyRecord(adminId: AiAdminId): AiAdminRecord {
   };
 }
 
-export function createInitialPipelineState(programId: ProgramId): ProductionPipelineState {
+export function createInitialPipelineState(
+  programId: ProgramId,
+  overrides?: {
+    customTitle?: string;
+    customDivision?: string;
+    targetDurationLabel?: string;
+    brief?: string;
+  }
+): ProductionPipelineState {
+  const defaultBrief =
+    overrides?.brief?.trim() ||
+    DEFAULT_BRIEFS[programId] ||
+    (overrides?.customTitle
+      ? `Video sosialisasi "${overrides.customTitle}" untuk ${overrides.customDivision || 'Divisi QM-GP PT TTRI'} dengan target durasi ${overrides.targetDurationLabel || '120 detik · 16:9'}, gaya visual modern ber-APD lengkap, narasi tegas dan jelas, serta subtitle ganda Indonesia & Mandarin.`
+      : 'Video sosialisasi K3 dan Quality Management (QM-GP) PT TTRI dengan gaya visual modern, narasi tegas dan jelas, serta subtitle ganda Bahasa Indonesia dan Mandarin.');
+
   return {
     programId,
-    brief: DEFAULT_BRIEFS[programId],
+    customTitle: overrides?.customTitle,
+    customDivision: overrides?.customDivision,
+    targetDurationLabel: overrides?.targetDurationLabel,
+    brief: defaultBrief,
     customPrompt: '',
     reviewerName: 'Administrator QM-GP',
     approvedForRender: false,
     approvedAt: null,
+    videoReviewed: false,
+    videoReviewedAt: null,
     records: {
       'brief-planner': createEmptyRecord('brief-planner'),
       'script-writer': createEmptyRecord('script-writer'),
