@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  ChevronRight,
   ClipboardCheck,
   Cloud,
   Download,
@@ -12,6 +13,7 @@ import {
   Film,
   Image as ImageIcon,
   Loader2,
+  Lock,
   Mic,
   Palette,
   Paperclip,
@@ -541,6 +543,36 @@ export function AiPipelinePanel({
   const SelectedIcon = ADMIN_ICONS[selectedAdminId];
   const selectedStatus = STATUS_META[selectedRecord.status];
 
+  const isPrevApproved = (adminId: AiAdminId): boolean => {
+    const idx = AI_ADMINS.findIndex((a) => a.id === adminId);
+    if (idx <= 0) return true;
+    const prevRec = pipeline.records[AI_ADMINS[idx - 1].id];
+    return Boolean(prevRec.output) && prevRec.status === 'approved';
+  };
+
+  const selectedAdminIdx = AI_ADMINS.findIndex((a) => a.id === selectedAdminId);
+  const prevAdminDef = selectedAdminIdx > 0 ? AI_ADMINS[selectedAdminIdx - 1] : null;
+  const nextAdminDef =
+    selectedAdminIdx >= 0 && selectedAdminIdx < AI_ADMINS.length - 1
+      ? AI_ADMINS[selectedAdminIdx + 1]
+      : null;
+  const isSelectedUnlocked = isPrevApproved(selectedAdminId);
+  const nextAdminNeedsRun = Boolean(
+    nextAdminDef &&
+      (!pipeline.records[nextAdminDef.id].output ||
+        pipeline.records[nextAdminDef.id].status === 'idle' ||
+        pipeline.records[nextAdminDef.id].status === 'error')
+  );
+
+  const firstPendingAdmin = useMemo(
+    () =>
+      AI_ADMINS.find((a) => {
+        const rec = pipeline.records[a.id];
+        return !rec.output || rec.status !== 'approved';
+      }) ?? null,
+    [pipeline.records]
+  );
+
   const handleSelectAdmin = (adminId: AiAdminId) => {
     setSelectedAdminId(adminId);
     setIsEditingOutput(false);
@@ -562,14 +594,37 @@ export function AiPipelinePanel({
       revisionNote?: string;
       recordsSnapshot?: Record<AiAdminId, AiAdminRecord>;
       signal?: AbortSignal;
+      skipGateCheck?: boolean;
     }
   ): Promise<AiAdminRecord | null> => {
     const def = AI_ADMIN_MAP[adminId];
+    const adminIdx = AI_ADMINS.findIndex((a) => a.id === adminId);
     const sourceRecords = options?.recordsSnapshot ?? pipeline.records;
+
+    if (!options?.skipGateCheck && adminIdx > 0) {
+      const prevDef = AI_ADMINS[adminIdx - 1];
+      const prevRec = sourceRecords[prevDef.id];
+      if (!prevRec.output || prevRec.status !== 'approved') {
+        setPipelineError(
+          `Setujui ${prevDef.name} (${prevDef.code}) terlebih dahulu sebelum menjalankan ${def.name}.`
+        );
+        return null;
+      }
+    }
+
     const revisionText =
       options?.revisionNote !== undefined
         ? options.revisionNote.trim()
         : sourceRecords[adminId].revisionNote.trim();
+
+    let localController: AbortController | null = null;
+    const effectiveSignal =
+      options?.signal ??
+      (() => {
+        localController = new AbortController();
+        abortRef.current = localController;
+        return localController.signal;
+      })();
 
     setActiveRunningId(adminId);
     setPipelineError(null);
@@ -592,7 +647,6 @@ export function AiPipelinePanel({
       },
     }));
 
-    const adminIdx = AI_ADMINS.findIndex((a) => a.id === adminId);
     const previousOutputs = AI_ADMINS.slice(0, adminIdx)
       .map((a) => {
         const rec = sourceRecords[a.id];
@@ -636,7 +690,7 @@ export function AiPipelinePanel({
             scenes: buildScenePayload(),
             previousOutputs,
           }),
-          signal: options?.signal,
+          signal: effectiveSignal,
         },
         {
           maxRetries: 2,
@@ -685,7 +739,7 @@ export function AiPipelinePanel({
 
       return nextRecord;
     } catch (err) {
-      if (options?.signal?.aborted) {
+      if (effectiveSignal.aborted) {
         onUpdatePipeline(program, (prev) => ({
           ...prev,
           records: {
@@ -717,15 +771,31 @@ export function AiPipelinePanel({
       return null;
     } finally {
       setActiveRunningId((prev) => (prev === adminId ? null : prev));
+      if (localController && abortRef.current === localController) {
+        abortRef.current = null;
+      }
     }
   };
 
   const handleRunAllAdmins = async () => {
     if (isRunningAll || activeRunningId) return;
+    if (!firstPendingAdmin) {
+      onOpenExport();
+      return;
+    }
+
+    const pendingRec = pipeline.records[firstPendingAdmin.id];
+    setSelectedAdminId(firstPendingAdmin.id);
+    setPipelineError(null);
+
+    // If this stage already has output awaiting Administrator evaluation/revision, stop here for review
+    if (pendingRec.output && pendingRec.status !== 'error') {
+      return;
+    }
+
     const controller = new AbortController();
     abortRef.current = controller;
     setIsRunningAll(true);
-    setPipelineError(null);
 
     onUpdatePipeline(program, (prev) => ({
       ...prev,
@@ -736,55 +806,85 @@ export function AiPipelinePanel({
       logs: [
         makeLog(
           prev.reviewerName || 'Administrator QM-GP',
-          'Menjalankan 6 Admin AI',
-          `Memulai prosedur produksi real-time untuk "${programTitle}".`,
+          `Menjalankan Tahap ${firstPendingAdmin.code}`,
+          `${firstPendingAdmin.name} dijalankan. Setelah selesai, wajib dievaluasi & disetujui Administrator sebelum lanjut ke tahap berikutnya.`,
           'info'
         ),
         ...prev.logs,
       ].slice(0, 30),
     }));
 
-    const rollingRecords: Record<AiAdminId, AiAdminRecord> = { ...pipeline.records };
-
     try {
-      for (const admin of AI_ADMINS) {
-        if (controller.signal.aborted) break;
-        setSelectedAdminId(admin.id);
-        const result = await runSingleAdmin(admin.id, {
-          revisionNote: rollingRecords[admin.id].revisionNote,
-          recordsSnapshot: rollingRecords,
-          signal: controller.signal,
-        });
-        if (!result) break;
-        rollingRecords[admin.id] = result;
-      }
+      await runSingleAdmin(firstPendingAdmin.id, {
+        revisionNote: pendingRec.revisionNote,
+        recordsSnapshot: pipeline.records,
+        signal: controller.signal,
+      });
     } finally {
       setIsRunningAll(false);
       setActiveRunningId(null);
-      abortRef.current = null;
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
     }
   };
 
   const handleCancelRun = () => {
     abortRef.current?.abort();
+    abortRef.current = null;
     setIsRunningAll(false);
     setActiveRunningId(null);
   };
 
   const handleSetStatus = (adminId: AiAdminId, status: AiAdminStatus) => {
     const def = AI_ADMIN_MAP[adminId];
+    const currentIdx = AI_ADMINS.findIndex((a) => a.id === adminId);
     const currentRec = pipeline.records[adminId];
-    if (status === 'approved' && !currentRec.output) {
-      setPipelineError(
-        `${def.name} belum selesai diproses. Jalankan Admin ini terlebih dahulu sebelum menyetujui.`
-      );
-      return;
+    const nextAdmin =
+      currentIdx >= 0 && currentIdx < AI_ADMINS.length - 1 ? AI_ADMINS[currentIdx + 1] : null;
+
+    if (status === 'approved') {
+      if (currentIdx > 0) {
+        const prevDef = AI_ADMINS[currentIdx - 1];
+        const prevRec = pipeline.records[prevDef.id];
+        if (!prevRec.output || prevRec.status !== 'approved') {
+          setPipelineError(
+            `Setujui ${prevDef.name} (${prevDef.code}) terlebih dahulu sebelum menyetujui ${def.name}.`
+          );
+          return;
+        }
+      }
+      if (!currentRec.output) {
+        setPipelineError(
+          `${def.name} belum selesai diproses. Jalankan Admin ini terlebih dahulu sebelum menyetujui.`
+        );
+        return;
+      }
     }
+
     setPipelineError(null);
+
+    const nextRecords: Record<AiAdminId, AiAdminRecord> = {
+      ...pipeline.records,
+      [adminId]: {
+        ...currentRec,
+        status,
+        updatedAt: new Date().toISOString(),
+      },
+    };
+    const shouldAutoRunNext = Boolean(
+      status === 'approved' &&
+        nextAdmin &&
+        !activeRunningId &&
+        (!nextRecords[nextAdmin.id].output ||
+          nextRecords[nextAdmin.id].status === 'idle' ||
+          nextRecords[nextAdmin.id].status === 'error')
+    );
+
     onUpdatePipeline(program, (prev) => {
       const targetRec = prev.records[adminId];
       if (status === 'approved' && !targetRec.output) return prev;
-      const nextRecords: Record<AiAdminId, AiAdminRecord> = {
+      const updatedRecords: Record<AiAdminId, AiAdminRecord> = {
         ...prev.records,
         [adminId]: {
           ...targetRec,
@@ -793,12 +893,18 @@ export function AiPipelinePanel({
         },
       };
       const allIndividuallyApproved = AI_ADMINS.every(
-        (a) => Boolean(nextRecords[a.id].output) && nextRecords[a.id].status === 'approved'
+        (a) => Boolean(updatedRecords[a.id].output) && updatedRecords[a.id].status === 'approved'
       );
       const actor = prev.reviewerName.trim() || 'Administrator QM-GP';
+      const approvedDetail =
+        nextAdmin && shouldAutoRunNext
+          ? `${def.name} disetujui. Otomatis menjalankan ${nextAdmin.name} untuk evaluasi & revisi Administrator.`
+          : nextAdmin
+            ? `${def.name} disetujui. Berlanjut ke ${nextAdmin.name} untuk evaluasi Administrator.`
+            : `${def.name} telah ditinjau dan disetujui Administrator.`;
       return {
         ...prev,
-        records: nextRecords,
+        records: updatedRecords,
         approvedForRender: allIndividuallyApproved ? prev.approvedForRender : false,
         approvedAt: allIndividuallyApproved ? prev.approvedAt : null,
         logs: [
@@ -806,7 +912,7 @@ export function AiPipelinePanel({
             actor,
             status === 'approved' ? 'Menyetujui tahap' : 'Meminta revisi',
             status === 'approved'
-              ? `${def.name} telah ditinjau dan disetujui Administrator.`
+              ? approvedDetail
               : `${def.name} ditandai perlu revisi${
                   targetRec.revisionNote
                     ? `: "${targetRec.revisionNote.slice(0, 90)}"`
@@ -818,6 +924,19 @@ export function AiPipelinePanel({
         ].slice(0, 30),
       };
     });
+
+    // Advance immediately to next stage when approved; auto-run if not yet processed
+    if (status === 'approved' && nextAdmin) {
+      setSelectedAdminId(nextAdmin.id);
+      setIsEditingOutput(false);
+      if (shouldAutoRunNext) {
+        void runSingleAdmin(nextAdmin.id, {
+          revisionNote: nextRecords[nextAdmin.id].revisionNote,
+          recordsSnapshot: nextRecords,
+          skipGateCheck: true,
+        });
+      }
+    }
   };
 
   const handleApproveAllAndUnlock = () => {
@@ -943,7 +1062,7 @@ export function AiPipelinePanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {isRunningAll ? (
+          {isRunningAll || activeRunningId ? (
             <button
               type="button"
               onClick={handleCancelRun}
@@ -956,11 +1075,17 @@ export function AiPipelinePanel({
             <button
               type="button"
               onClick={handleRunAllAdmins}
-              disabled={Boolean(activeRunningId)}
               className="inline-flex items-center gap-2 rounded-lg bg-teal-500 px-5 py-2.5 text-xs font-bold text-slate-950 transition-colors hover:bg-teal-400 disabled:opacity-50 whitespace-nowrap"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
-              <span>{completedCount > 0 ? 'Jalankan Ulang 6 Admin AI' : 'Jalankan 6 Admin AI'}</span>
+              <span>
+                {!firstPendingAdmin
+                  ? 'Lanjut ke Review Video'
+                  : pipeline.records[firstPendingAdmin.id].output &&
+                      pipeline.records[firstPendingAdmin.id].status !== 'error'
+                    ? `Evaluasi Tahap ${firstPendingAdmin.code}`
+                    : `${completedCount === 0 ? 'Mulai' : 'Jalankan'} Tahap ${firstPendingAdmin.code}`}
+              </span>
             </button>
           )}
 
@@ -1253,63 +1378,84 @@ export function AiPipelinePanel({
       {/* 6 AI Admin Real-Time Procedure Strip */}
       <section aria-label="Tahapan 6 Admin AI">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-bold text-slate-100">
-            Alur Kerja 6 Admin AI Real-Time
-          </h2>
+          <div>
+            <h2 className="text-sm font-bold text-slate-100">
+              Alur Kerja 6 Admin AI Real-Time
+            </h2>
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              Berjalan bertahap: setujui 1 tahap untuk otomatis menjalankan tahap berikutnya, lalu evaluasi &amp; revisi sebelum lanjut.
+            </p>
+          </div>
           <span className="text-xs text-slate-400 tabular-nums">
             {completedCount}/6 selesai diproses · {approvedCount}/6 disetujui Administrator
           </span>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
-          {AI_ADMINS.map((admin) => {
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:flex xl:items-stretch xl:gap-1.5">
+          {AI_ADMINS.map((admin, idx) => {
             const rec = pipeline.records[admin.id];
             const status = STATUS_META[rec.status];
             const Icon = ADMIN_ICONS[admin.id];
             const isSelected = admin.id === selectedAdminId;
             const isBusy = rec.status === 'running';
+            const unlocked = isPrevApproved(admin.id);
+            const arrowColor =
+              rec.status === 'approved' && rec.output
+                ? 'text-emerald-400'
+                : rec.status === 'review' || rec.status === 'running'
+                  ? 'text-teal-400'
+                  : 'text-slate-600';
 
             return (
-              <button
-                key={admin.id}
-                type="button"
-                onClick={() => handleSelectAdmin(admin.id)}
-                className={`flex h-full flex-col justify-between gap-3 rounded-xl border p-3.5 text-left transition-colors ${
-                  isSelected
-                    ? ACCENT_ACTIVE[admin.accent]
-                    : 'border-slate-800 bg-[#0E151D] hover:border-slate-600'
-                }`}
-              >
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[11px] font-bold text-slate-400 tabular-nums">
-                      {admin.code}
-                    </span>
-                    {isBusy ? (
-                      <Loader2 className="h-4 w-4 animate-spin text-teal-400" />
-                    ) : (
-                      <Icon className={`h-4 w-4 ${ACCENT_ICON_TEXT[admin.accent]}`} />
-                    )}
-                  </div>
-                  <div>
-                    <div className="text-xs font-bold text-white leading-snug">
-                      {admin.shortLabel}
+              <div key={admin.id} className="contents xl:flex xl:flex-1 xl:items-center xl:gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleSelectAdmin(admin.id)}
+                  className={`flex h-full w-full flex-col justify-between gap-3 rounded-xl border p-3.5 text-left transition-colors ${
+                    isSelected
+                      ? ACCENT_ACTIVE[admin.accent]
+                      : 'border-slate-800 bg-[#0E151D] hover:border-slate-600'
+                  }`}
+                >
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[11px] font-bold text-slate-400 tabular-nums">
+                        {admin.code}
+                      </span>
+                      {isBusy ? (
+                        <Loader2 className="h-4 w-4 animate-spin text-teal-400" />
+                      ) : !unlocked && !rec.output ? (
+                        <Lock className="h-3.5 w-3.5 text-slate-500" />
+                      ) : (
+                        <Icon className={`h-4 w-4 ${ACCENT_ICON_TEXT[admin.accent]}`} />
+                      )}
                     </div>
-                    <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-slate-400">
-                      {admin.roleTitle}
-                    </p>
+                    <div>
+                      <div className="text-xs font-bold text-white leading-snug">
+                        {admin.shortLabel}
+                      </div>
+                      <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-slate-400">
+                        {admin.roleTitle}
+                      </p>
+                    </div>
                   </div>
-                </div>
 
-                <div className="flex items-center justify-between gap-2 pt-1">
-                  <span
-                    className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap ${status.badgeClass}`}
-                  >
-                    <span className={`h-1.5 w-1.5 rounded-full ${status.dotClass}`} />
-                    {status.label}
-                  </span>
-                </div>
-              </button>
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap ${status.badgeClass}`}
+                    >
+                      <span className={`h-1.5 w-1.5 rounded-full ${status.dotClass}`} />
+                      {status.label}
+                    </span>
+                  </div>
+                </button>
+                {idx < AI_ADMINS.length - 1 && (
+                  <ChevronRight
+                    className={`hidden h-4 w-4 shrink-0 xl:block transition-colors ${arrowColor}`}
+                    aria-hidden="true"
+                  />
+                )}
+              </div>
             );
           })}
         </div>
@@ -1342,12 +1488,19 @@ export function AiPipelinePanel({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={isRunningAll || Boolean(activeRunningId)}
+                disabled={isRunningAll || Boolean(activeRunningId) || !isSelectedUnlocked}
+                title={
+                  !isSelectedUnlocked && prevAdminDef
+                    ? `Setujui ${prevAdminDef.name} (${prevAdminDef.code}) terlebih dahulu`
+                    : undefined
+                }
                 onClick={() => runSingleAdmin(selectedAdminId)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-100 transition-colors hover:bg-slate-700 disabled:opacity-50 whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-100 transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
               >
                 {selectedRecord.status === 'running' ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-400" />
+                ) : !isSelectedUnlocked ? (
+                  <Lock className="h-3.5 w-3.5 text-slate-400" />
                 ) : (
                   <RefreshCw className="h-3.5 w-3.5 text-teal-400" />
                 )}
@@ -1374,7 +1527,7 @@ export function AiPipelinePanel({
                 {selectedDef.name} sedang bekerja secara real-time…
               </p>
               <p className="max-w-md text-xs text-slate-400">
-                Menelaah brief, daftar {scenes.length} adegan aktual, serta arahan tahap sebelumnya untuk menghasilkan dokumen evaluasi.
+                Menelaah brief, daftar {scenes.length} adegan aktual, serta arahan tahap sebelumnya. Setelah selesai, tahap ini berhenti agar dapat dievaluasi &amp; direvisi Administrator.
               </p>
             </div>
           ) : selectedRecord.errorMessage ? (
@@ -1384,12 +1537,33 @@ export function AiPipelinePanel({
             </div>
           ) : !selectedRecord.output ? (
             <div className="flex flex-col items-center justify-center gap-3 py-12 text-center">
-              <p className="text-sm font-semibold text-slate-200">
-                Belum ada keluaran untuk {selectedDef.name}
-              </p>
-              <p className="max-w-md text-xs text-slate-400">
-                {selectedDef.deliverableHint} Tekan <strong className="text-slate-200">Jalankan 6 Admin AI</strong> di atas atau jalankan admin ini secara langsung.
-              </p>
+              {!isSelectedUnlocked && prevAdminDef ? (
+                <>
+                  <Lock className="h-7 w-7 text-slate-500" />
+                  <p className="text-sm font-semibold text-slate-200">
+                    Menunggu persetujuan {prevAdminDef.name} ({prevAdminDef.code})
+                  </p>
+                  <p className="max-w-md text-xs text-slate-400">
+                    Evaluasi dan setujui tahap sebelumnya terlebih dahulu. Begitu disetujui, <strong className="text-slate-200">{selectedDef.name}</strong> akan berjalan otomatis.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectAdmin(prevAdminDef.id)}
+                    className="mt-1 inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-100 transition-colors hover:bg-slate-700"
+                  >
+                    <span>Buka Tahap {prevAdminDef.code} · {prevAdminDef.shortLabel}</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <p className="text-sm font-semibold text-slate-200">
+                    Belum ada keluaran untuk {selectedDef.name}
+                  </p>
+                  <p className="max-w-md text-xs text-slate-400">
+                    {selectedDef.deliverableHint} Klik <strong className="text-slate-200">Jalankan Admin Ini</strong> untuk mulai memproses. Setelah selesai, Anda dapat mengevaluasi atau merevisi hasilnya sebelum menyetujui.
+                  </p>
+                </>
+              )}
             </div>
           ) : isEditingOutput ? (
             <div className="mt-5 space-y-4">
@@ -1570,6 +1744,14 @@ export function AiPipelinePanel({
               placeholder="Contoh: Tegaskan kewajiban penggunaan helm & sarung tangan pada adegan penyangga baja biru, serta persingkat kalimat penutup..."
               className="w-full resize-none rounded-lg border border-slate-700 bg-[#0B1117] px-3.5 py-2 text-xs leading-relaxed text-slate-100 placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
             />
+            {selectedRecord.output && selectedRecord.status !== 'approved' && (
+              <p className="text-[11px] text-slate-400">
+                Evaluasi hasil di atas. Isi catatan revisi jika diperlukan, lalu klik{' '}
+                <strong className="text-slate-200">Minta Revisi AI</strong> atau{' '}
+                <strong className="text-slate-200">Edit Langsung</strong> sebelum menyetujui.
+                {nextAdminDef ? ` Begitu disetujui, ${nextAdminDef.name} akan berjalan otomatis.` : ''}
+              </p>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -1577,6 +1759,7 @@ export function AiPipelinePanel({
                   disabled={
                     isRunningAll ||
                     Boolean(activeRunningId) ||
+                    !isSelectedUnlocked ||
                     !selectedRecord.revisionNote.trim()
                   }
                   onClick={() =>
@@ -1591,8 +1774,9 @@ export function AiPipelinePanel({
                 </button>
                 <button
                   type="button"
+                  disabled={!selectedRecord.output}
                   onClick={() => handleSetStatus(selectedAdminId, 'revision_needed')}
-                  className="rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-300 transition-colors hover:bg-slate-800 whitespace-nowrap"
+                  className="rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-300 transition-colors hover:bg-slate-800 disabled:opacity-45 whitespace-nowrap"
                 >
                   Tandai Perlu Revisi
                 </button>
@@ -1600,26 +1784,51 @@ export function AiPipelinePanel({
 
               <button
                 type="button"
-                disabled={selectedRecord.status === 'running' || !selectedRecord.output}
-                title={
+                disabled={
+                  selectedRecord.status === 'running' ||
+                  Boolean(activeRunningId) ||
+                  !isSelectedUnlocked ||
                   !selectedRecord.output
-                    ? 'Jalankan Admin AI ini terlebih dahulu sebelum menyetujui'
-                    : undefined
                 }
-                onClick={() => handleSetStatus(selectedAdminId, 'approved')}
+                title={
+                  !isSelectedUnlocked && prevAdminDef
+                    ? `Setujui ${prevAdminDef.name} (${prevAdminDef.code}) terlebih dahulu`
+                    : !selectedRecord.output
+                      ? 'Jalankan Admin AI ini terlebih dahulu sebelum menyetujui'
+                      : undefined
+                }
+                onClick={() => {
+                  if (
+                    selectedRecord.status === 'approved' &&
+                    selectedRecord.output &&
+                    nextAdminDef &&
+                    nextAdminNeedsRun
+                  ) {
+                    setSelectedAdminId(nextAdminDef.id);
+                    void runSingleAdmin(nextAdminDef.id, { skipGateCheck: true });
+                    return;
+                  }
+                  handleSetStatus(selectedAdminId, 'approved');
+                }}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
-                  selectedRecord.status === 'approved' && selectedRecord.output
+                  selectedRecord.status === 'approved' && selectedRecord.output && !nextAdminNeedsRun
                     ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
                     : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
                 }`}
               >
                 <CheckCircle2 className="h-3.5 w-3.5" />
                 <span>
-                  {!selectedRecord.output
-                    ? 'Jalankan Admin Dahulu'
-                    : selectedRecord.status === 'approved'
-                      ? 'Tahap Disetujui'
-                      : 'Setujui Tahap Ini'}
+                  {!isSelectedUnlocked && prevAdminDef
+                    ? `Setujui ${prevAdminDef.code} Dahulu`
+                    : !selectedRecord.output
+                      ? 'Jalankan Admin Dahulu'
+                      : selectedRecord.status === 'approved'
+                        ? nextAdminDef && nextAdminNeedsRun
+                          ? `Jalankan ${nextAdminDef.code} (${nextAdminDef.shortLabel})`
+                          : 'Tahap Disetujui'
+                        : nextAdminDef
+                          ? `Setujui & Lanjut ke ${nextAdminDef.code}`
+                          : 'Setujui Tahap Akhir (06)'}
                 </span>
               </button>
             </div>

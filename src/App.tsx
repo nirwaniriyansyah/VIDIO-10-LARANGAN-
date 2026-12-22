@@ -14,7 +14,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import type { User } from 'firebase/auth';
+import { type User, onAuthStateChanged } from 'firebase/auth';
 import { AdaptScriptModal } from './components/AdaptScriptModal';
 import { AiPipelinePanel } from './components/AiPipelinePanel';
 import { ExportPanel, type ExportedVideoMeta } from './components/ExportPanel';
@@ -53,6 +53,14 @@ import {
   renderVideoFrame,
   resolveTimedCues,
 } from './utils/canvasRenderer';
+import { auth, testFirestoreConnection } from './utils/firebase';
+import {
+  deleteStudioProjectFromFirestore,
+  fetchUserStudioData,
+  savePipelineToFirestore,
+  saveStudioProjectToFirestore,
+  saveUserPreferencesToFirestore,
+} from './utils/firestoreSync';
 import {
   clearDriveAccessToken,
   initGoogleAuth,
@@ -330,6 +338,14 @@ export default function App() {
   const [selectedVoice, setSelectedVoice] = useState<VoiceId>(initial.selectedVoice);
   const [showSubtitles, setShowSubtitles] = useState<boolean>(initial.showSubtitles);
 
+  // Firebase Auth & Firestore cloud sync state (independent of in-memory Drive OAuth token)
+  const [firestoreUser, setFirestoreUser] = useState<User | null>(null);
+  const [firestoreAuthReady, setFirestoreAuthReady] = useState(false);
+  const firestoreHydratedUidRef = useRef<string | null>(null);
+  const lastSyncedProjectSnapRef = useRef<Record<string, string>>({});
+  const lastSyncedPipelineSnapRef = useRef<Record<string, string>>({});
+  const lastSyncedPrefsSnapRef = useRef<string>('');
+
   const [audioClips, setAudioClips] = useState<Record<string, SceneAudioClip>>({});
   const [audioStatus, setAudioStatus] = useState<Record<string, AudioStatus>>({});
   const [audioErrors, setAudioErrors] = useState<Record<string, string>>({});
@@ -425,6 +441,133 @@ export default function App() {
       // Ignore quota errors
     }
   }, [laranganScenes, shisaScenes, customProjects, selectedVoice, showSubtitles, pipelineStates]);
+
+  // Verify Firestore connectivity on boot and track Firebase Auth readiness
+  useEffect(() => {
+    void testFirestoreConnection();
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      setFirestoreUser(fbUser);
+      setFirestoreAuthReady(true);
+      if (!fbUser) {
+        firestoreHydratedUidRef.current = null;
+        lastSyncedProjectSnapRef.current = {};
+        lastSyncedPipelineSnapRef.current = {};
+        lastSyncedPrefsSnapRef.current = '';
+      }
+    });
+    return unsub;
+  }, []);
+
+  // Hydrate studio projects, 6-Admin AI pipelines, and preferences once per verified user
+  useEffect(() => {
+    const uid = firestoreUser?.uid;
+    if (!firestoreAuthReady || !uid || !firestoreUser?.emailVerified) return;
+    if (firestoreHydratedUidRef.current === uid) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const remote = await fetchUserStudioData(uid);
+        if (cancelled) return;
+
+        if (remote.projects.length > 0) {
+          setCustomProjects((prev) => {
+            const byId = new Map<string, StudioProject>();
+            for (const p of prev) byId.set(p.id, p);
+            for (const rp of remote.projects) {
+              const lp = byId.get(rp.id);
+              if (!lp || rp.updatedAt >= lp.updatedAt) {
+                byId.set(rp.id, rp);
+              }
+            }
+            return Array.from(byId.values());
+          });
+          for (const rp of remote.projects) {
+            lastSyncedProjectSnapRef.current[rp.id] = JSON.stringify(rp);
+          }
+        }
+
+        if (Object.keys(remote.pipelines).length > 0) {
+          setPipelineStates((prev) => ({
+            ...prev,
+            ...remote.pipelines,
+          }));
+          for (const [pid, pipe] of Object.entries(remote.pipelines)) {
+            lastSyncedPipelineSnapRef.current[pid] = JSON.stringify(pipe);
+          }
+        }
+
+        if (remote.selectedVoice) {
+          setSelectedVoice(remote.selectedVoice);
+        }
+        if (typeof remote.showSubtitles === 'boolean') {
+          setShowSubtitles(remote.showSubtitles);
+        }
+        lastSyncedPrefsSnapRef.current = JSON.stringify({
+          selectedVoice: remote.selectedVoice ?? selectedVoice,
+          showSubtitles:
+            typeof remote.showSubtitles === 'boolean' ? remote.showSubtitles : showSubtitles,
+        });
+
+        firestoreHydratedUidRef.current = uid;
+      } catch {
+        // Structured error already logged via handleFirestoreError
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [firestoreAuthReady, firestoreUser?.uid, firestoreUser?.emailVerified]);
+
+  // Debounced delta sync of changed projects, pipelines, and preferences to Firestore
+  useEffect(() => {
+    const uid = firestoreUser?.uid;
+    if (!firestoreAuthReady || !uid || !firestoreUser?.emailVerified) return;
+    if (firestoreHydratedUidRef.current !== uid) return;
+
+    const timer = window.setTimeout(() => {
+      for (const proj of customProjects) {
+        const snap = JSON.stringify(proj);
+        if (lastSyncedProjectSnapRef.current[proj.id] !== snap) {
+          lastSyncedProjectSnapRef.current[proj.id] = snap;
+          void saveStudioProjectToFirestore(uid, proj).catch(() => {
+            delete lastSyncedProjectSnapRef.current[proj.id];
+          });
+        }
+      }
+
+      for (const [programId, pipe] of Object.entries(pipelineStates)) {
+        const snap = JSON.stringify(pipe);
+        if (lastSyncedPipelineSnapRef.current[programId] !== snap) {
+          lastSyncedPipelineSnapRef.current[programId] = snap;
+          void savePipelineToFirestore(uid, pipe).catch(() => {
+            delete lastSyncedPipelineSnapRef.current[programId];
+          });
+        }
+      }
+
+      const prefsSnap = JSON.stringify({ selectedVoice, showSubtitles });
+      if (lastSyncedPrefsSnapRef.current !== prefsSnap) {
+        lastSyncedPrefsSnapRef.current = prefsSnap;
+        void saveUserPreferencesToFirestore(uid, { selectedVoice, showSubtitles }).catch(() => {
+          lastSyncedPrefsSnapRef.current = '';
+        });
+      }
+    }, 1500);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    firestoreAuthReady,
+    firestoreUser?.uid,
+    firestoreUser?.emailVerified,
+    customProjects,
+    pipelineStates,
+    selectedVoice,
+    showSubtitles,
+  ]);
 
   const handleUpdatePipeline = useCallback(
     (
@@ -588,8 +731,13 @@ export default function App() {
         setSceneTimeSec(0);
         sceneTimeRef.current = 0;
       }
+      if (firestoreUser?.uid && firestoreUser.emailVerified) {
+        delete lastSyncedProjectSnapRef.current[projectId];
+        delete lastSyncedPipelineSnapRef.current[projectId];
+        void deleteStudioProjectFromFirestore(firestoreUser.uid, projectId).catch(() => {});
+      }
     },
-    [program, shisaScenes]
+    [program, shisaScenes, firestoreUser?.uid, firestoreUser?.emailVerified]
   );
 
   const handleRegenerateProjectScenes = useCallback(

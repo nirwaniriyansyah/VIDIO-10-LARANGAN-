@@ -1,0 +1,223 @@
+{
+  "entities": {
+    "StudioProject": {
+      "title": "StudioProject",
+      "description": "Custom QM-GP Studio video project metadata and scene script definitions owned by a signed-in user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning user.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "description": "Unique project identifier matching the document ID.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Display title of the video project.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "division": {
+          "type": "string",
+          "description": "Division or operational area for the video.",
+          "minLength": 1,
+          "maxLength": 150
+        },
+        "targetDurationLabel": {
+          "type": "string",
+          "description": "Target duration label such as 120 detik · 16:9.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "brief": {
+          "type": "string",
+          "description": "Production brief and objectives for the video project.",
+          "maxLength": 4000
+        },
+        "scenes": {
+          "type": "array",
+          "description": "Bounded list of structured scene objects (max 30 scenes, no base64 media blobs)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the project was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the project was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "projectId",
+        "title",
+        "division",
+        "targetDurationLabel",
+        "brief",
+        "scenes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProductionPipeline": {
+      "title": "ProductionPipeline",
+      "description": "Six-stage AI Admin workflow state, individual approvals, review logs, and video review confirmation.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning user.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "programId": {
+          "type": "string",
+          "description": "Program or custom project ID matching the document ID.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customTitle": {
+          "type": "string",
+          "description": "Optional custom project title.",
+          "maxLength": 200
+        },
+        "customDivision": {
+          "type": "string",
+          "description": "Optional custom division label.",
+          "maxLength": 150
+        },
+        "targetDurationLabel": {
+          "type": "string",
+          "description": "Optional target duration label.",
+          "maxLength": 80
+        },
+        "brief": {
+          "type": "string",
+          "description": "Active production brief text.",
+          "maxLength": 4000
+        },
+        "customPrompt": {
+          "type": "string",
+          "description": "Optional custom AI prompt instructions.",
+          "maxLength": 4000
+        },
+        "reviewerName": {
+          "type": "string",
+          "description": "Administrator reviewer display name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "approvedForRender": {
+          "type": "boolean",
+          "description": "Whether all 6 stages are completed and individually approved."
+        },
+        "approvedAt": {
+          "type": "string",
+          "description": "Optional approval timestamp label or null."
+        },
+        "videoReviewed": {
+          "type": "boolean",
+          "description": "Whether the Administrator confirmed reviewing the video preview before export."
+        },
+        "videoReviewedAt": {
+          "type": "string",
+          "description": "Optional video review confirmation timestamp label or null."
+        },
+        "records": {
+          "type": "object",
+          "description": "Map of the 6 AI Admin record states (no base64 attachments)."
+        },
+        "logs": {
+          "type": "array",
+          "description": "Bounded audit log entries (max 30)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the pipeline state was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the pipeline state was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "programId",
+        "brief",
+        "customPrompt",
+        "reviewerName",
+        "approvedForRender",
+        "approvedAt",
+        "videoReviewed",
+        "videoReviewedAt",
+        "records",
+        "logs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserStudioSettings": {
+      "title": "UserStudioSettings",
+      "description": "Per-user QM-GP Studio voice and subtitle preferences.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning user.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "selectedVoice": {
+          "type": "string",
+          "enum": ["Charon", "Kore", "Zephyr", "Puck", "Fenrir"],
+          "description": "Selected AI narration voice preset."
+        },
+        "showSubtitles": {
+          "type": "boolean",
+          "description": "Whether bilingual subtitles are enabled."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when preferences were created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when preferences were last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "selectedVoice",
+        "showSubtitles",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/studioProjects/{projectId}": {
+      "schema": { "$ref": "#/entities/StudioProject" },
+      "description": "Stores custom video projects belonging to a verified user."
+    },
+    "/users/{userId}/pipelines/{programId}": {
+      "schema": { "$ref": "#/entities/ProductionPipeline" },
+      "description": "Stores 6-Admin AI pipeline records and Administrator approval/review state per program."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/UserStudioSettings" },
+      "description": "Stores studio preferences (voice and bilingual subtitle toggle) for a verified user."
+    }
+  }
+}

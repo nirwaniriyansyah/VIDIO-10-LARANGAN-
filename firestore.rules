@@ -1,0 +1,280 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Global Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && request.auth.token.email == 'nirwaniriyansyah15@gmail.com';
+    }
+
+    function isOwnerOrAdmin(userId) {
+      return isOwner(userId) || isAdmin();
+    }
+
+    // --- Validation Blueprints ---
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidNullableString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isValidStudioProject(data, userId, projectId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'projectId',
+          'title',
+          'division',
+          'targetDurationLabel',
+          'brief',
+          'scenes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'projectId',
+          'title',
+          'division',
+          'targetDurationLabel',
+          'brief',
+          'scenes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && isValidId(data.projectId)
+        && data.projectId == projectId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.division is string && data.division.size() >= 1 && data.division.size() <= 150
+        && data.targetDurationLabel is string && data.targetDurationLabel.size() >= 1 && data.targetDurationLabel.size() <= 80
+        && data.brief is string && data.brief.size() <= 4000
+        && data.scenes is list && data.scenes.size() <= 30
+        && (data.scenes.size() == 0 || data.scenes[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPipeline(data, userId, programId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'programId',
+          'brief',
+          'customPrompt',
+          'reviewerName',
+          'approvedForRender',
+          'approvedAt',
+          'videoReviewed',
+          'videoReviewedAt',
+          'records',
+          'logs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'programId',
+          'customTitle',
+          'customDivision',
+          'targetDurationLabel',
+          'brief',
+          'customPrompt',
+          'reviewerName',
+          'approvedForRender',
+          'approvedAt',
+          'videoReviewed',
+          'videoReviewedAt',
+          'records',
+          'logs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && isValidId(data.programId)
+        && data.programId == programId
+        && isValidOptionalString(data, 'customTitle', 200)
+        && isValidOptionalString(data, 'customDivision', 150)
+        && isValidOptionalString(data, 'targetDurationLabel', 80)
+        && data.brief is string && data.brief.size() <= 4000
+        && data.customPrompt is string && data.customPrompt.size() <= 4000
+        && data.reviewerName is string && data.reviewerName.size() >= 1 && data.reviewerName.size() <= 120
+        && data.approvedForRender is bool
+        && isValidNullableString(data.approvedAt, 60)
+        && data.videoReviewed is bool
+        && isValidNullableString(data.videoReviewedAt, 60)
+        && data.records is map
+        && data.records.keys().hasOnly([
+          'brief-planner',
+          'script-writer',
+          'visual-director',
+          'audio-director',
+          'qa-auditor',
+          'release-coordinator'
+        ])
+        && data.logs is list && data.logs.size() <= 30
+        && (data.logs.size() == 0 || data.logs[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserSettings(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'selectedVoice',
+          'showSubtitles',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'selectedVoice',
+          'showSubtitles',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.selectedVoice in ['Charon', 'Kore', 'Zephyr', 'Puck', 'Fenrir']
+        && data.showSubtitles is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Match Rules ---
+    match /users/{userId}/studioProjects/{projectId} {
+      allow get: if isValidId(userId) && isValidId(projectId) && isOwnerOrAdmin(userId);
+      allow list: if isValidId(userId) && isOwnerOrAdmin(userId) && existing().ownerId == userId;
+
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isValidId(projectId)
+        && isValidStudioProject(incoming(), userId, projectId)
+        && isOwner(userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidId(projectId)
+        && isValidStudioProject(incoming(), userId, projectId)
+        && isOwnerOrAdmin(userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().projectId == existing().projectId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'division',
+          'targetDurationLabel',
+          'brief',
+          'scenes',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(userId) && isValidId(projectId) && isOwnerOrAdmin(userId);
+    }
+
+    match /users/{userId}/pipelines/{programId} {
+      allow get: if isValidId(userId) && isValidId(programId) && isOwnerOrAdmin(userId);
+      allow list: if isValidId(userId) && isOwnerOrAdmin(userId) && existing().ownerId == userId;
+
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isValidId(programId)
+        && isValidPipeline(incoming(), userId, programId)
+        && isOwner(userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidId(programId)
+        && isValidPipeline(incoming(), userId, programId)
+        && isOwnerOrAdmin(userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().programId == existing().programId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'customTitle',
+          'customDivision',
+          'targetDurationLabel',
+          'brief',
+          'customPrompt',
+          'reviewerName',
+          'approvedForRender',
+          'approvedAt',
+          'videoReviewed',
+          'videoReviewedAt',
+          'records',
+          'logs',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(userId) && isValidId(programId) && isOwnerOrAdmin(userId);
+    }
+
+    match /users/{userId}/settings/{settingId} {
+      allow get: if isValidId(userId) && isValidId(settingId) && settingId == 'preferences' && isOwnerOrAdmin(userId);
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isValidId(settingId)
+        && settingId == 'preferences'
+        && isValidUserSettings(incoming(), userId)
+        && isOwner(userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidId(settingId)
+        && settingId == 'preferences'
+        && isValidUserSettings(incoming(), userId)
+        && isOwnerOrAdmin(userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'selectedVoice',
+          'showSubtitles',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(userId) && isValidId(settingId) && settingId == 'preferences' && isOwnerOrAdmin(userId);
+    }
+  }
+}
